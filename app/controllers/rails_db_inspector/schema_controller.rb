@@ -16,16 +16,14 @@ module RailsDbInspector
       return render json: { error: "Table name required" }, status: :bad_request if table.blank?
 
       connection = ActiveRecord::Base.connection
-      adapter = connection.adapter_name.downcase
+      adapter = RailsDbInspector::DatabaseAdapter.family(connection)
 
       begin
         case adapter
-        when /postgres/
+        when :postgres, :sqlite
           connection.execute("ANALYZE #{connection.quote_table_name(table)}")
-        when /mysql/
+        when :mysql
           connection.execute("ANALYZE TABLE #{connection.quote_table_name(table)}")
-        when /sqlite/
-          connection.execute("ANALYZE #{connection.quote_table_name(table)}")
         else
           return render json: { error: "ANALYZE not supported for #{adapter}" }, status: :unprocessable_entity
         end

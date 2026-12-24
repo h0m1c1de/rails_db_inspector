@@ -16,6 +16,10 @@ module RailsDbInspector
       :duration_ms,
       :connection_id,
       :timestamp,
+      :request_id,
+      :action,
+      :source,
+      :row_count,
       keyword_init: true
     )
 
@@ -25,7 +29,8 @@ module RailsDbInspector
       @by_id = {}
     end
 
-    def add(sql:, name:, binds:, duration_ms:, connection_id:, timestamp:)
+    def add(sql:, name:, binds:, duration_ms:, connection_id:, timestamp:,
+            request_id: nil, action: nil, source: nil, row_count: nil)
       q = Query.new(
         id: SecureRandom.hex(8),
         sql: sql,
@@ -33,7 +38,11 @@ module RailsDbInspector
         binds: normalize_binds(binds),
         duration_ms: duration_ms.to_f,
         connection_id: connection_id,
-        timestamp: timestamp
+        timestamp: timestamp,
+        request_id: request_id,
+        action: action,
+        source: source,
+        row_count: row_count
       )
 
       @mutex.synchronize do

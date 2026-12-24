@@ -312,10 +312,10 @@
       html += '<div class="health-stat ok"><span class="stat-icon">&#x2705;</span> Missing indexes: <span class="stat-val">0</span></div>';
     }
     if (healthStats.indexSuggestions > 0) {
-      html += '<div class="health-stat warn"><span class="stat-icon">&#x1F4A1;</span> Index suggestions: <span class="stat-val">' + healthStats.indexSuggestions + '</span></div>';
+      html += '<div class="health-stat warn"><span class="stat-icon">&#x1F4A1;</span> Suggestions: <span class="stat-val">' + healthStats.indexSuggestions + '</span></div>';
     }
     if (healthStats.noTimestamps > 0) {
-      html += '<div class="health-stat warn" style="cursor:pointer;" title="' + healthStats.noTimestampTables.join(', ') + '" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display===\'none\'?\'block\':\'none\'"><span class="stat-icon">&#x23F0;</span> No timestamps: <span class="stat-val">' + healthStats.noTimestamps + '</span> <span style="font-size:9px;color:#b45309;">&#x25BC;</span></div>';
+      html += '<div class="health-stat warn" style="cursor:pointer;grid-column:1/-1;" title="' + healthStats.noTimestampTables.join(', ') + '" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display===\'none\'?\'block\':\'none\'"><span class="stat-icon">&#x23F0;</span> No timestamps: <span class="stat-val">' + healthStats.noTimestamps + '</span> <span style="font-size:9px;color:#b45309;">&#x25BC;</span></div>';
       html += '<div style="display:none;grid-column:1/-1;padding:4px 0;">';
       healthStats.noTimestampTables.forEach(function(t) {
         html += '<div style="font-size:11px;padding:2px 0;"><a href="#" onclick="event.preventDefault();window._erd.select(\'' + t + '\');window._erd.centerOn(\'' + t + '\');" style="color:#d97706;text-decoration:none;font-family:ui-monospace,monospace;">' + t + '</a> <span style="font-size:9px;color:#9ca3af;">— missing created_at / updated_at</span></div>';
@@ -323,7 +323,7 @@
       html += '</div>';
     }
     if (healthStats.noPK > 0) {
-      html += '<div class="health-stat danger" style="cursor:pointer;" title="' + healthStats.noPKTables.join(', ') + '" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display===\'none\'?\'block\':\'none\'"><span class="stat-icon">&#x1F6A8;</span> No primary key: <span class="stat-val">' + healthStats.noPK + '</span> <span style="font-size:9px;color:#dc2626;">&#x25BC;</span></div>';
+      html += '<div class="health-stat danger" style="cursor:pointer;grid-column:1/-1;" title="' + healthStats.noPKTables.join(', ') + '" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display===\'none\'?\'block\':\'none\'"><span class="stat-icon">&#x1F6A8;</span> No primary key: <span class="stat-val">' + healthStats.noPK + '</span> <span style="font-size:9px;color:#dc2626;">&#x25BC;</span></div>';
       html += '<div style="display:none;grid-column:1/-1;padding:4px 0;">';
       healthStats.noPKTables.forEach(function(t) {
         html += '<div style="font-size:11px;padding:2px 0;"><a href="#" onclick="event.preventDefault();window._erd.select(\'' + t + '\');window._erd.centerOn(\'' + t + '\');" style="color:#dc2626;text-decoration:none;font-family:ui-monospace,monospace;">' + t + '</a></div>';

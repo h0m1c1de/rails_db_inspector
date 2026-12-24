@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Issues page** at `/issues`, with 37 checks across integrity, schema, indexes, captured queries, and database health. Each issue has a severity, an explanation, and usually a fix to copy
+- `rails_db_inspector:audit` task with `FORMAT=json` and `FAIL_ON=critical|warning|info` for CI
+- Audits cover every database the models connect to
+- Custom checks, by subclassing `RailsDbInspector::Checks::Base`
+- Captured queries record their request, controller action or job, source line, and row count. Grouping by action no longer needs query log tags
+- New options: `capture_source`, `slow_query_threshold_ms`, `large_result_threshold`, `ignored_tables`, `ignored_issues`
+
+### Security
+
+- The read only console could be made to write on PostgreSQL, for example with `WITH x AS (DELETE ...) SELECT ...`. The database now enforces read only access on PostgreSQL, MySQL, and SQLite
+
+### Fixed
+
+- Index suggestions were computed but never sent to the schema page, so none were ever shown
+- MySQL apps using the Trilogy adapter had no EXPLAIN or table sizes, and query driven index suggestions never matched MySQL's quoting
+- N+1 detection counted queries across unrelated requests
+- An `_id` column was treated as indexed when it was not the leading column of any index
+- A uniqueness validation was treated as covered by a unique index with extra columns
+- Suggested composite indexes listed their columns alphabetically instead of filters first
+- A full index could be called redundant because of a partial one, and exact duplicate indexes were missed
+- Expression indexes could crash the schema page
+- Tables with extra columns, such as orders, were treated as join tables and offered a unique index
+- Partial indexes are no longer suggested on MySQL, which does not support them
+- SQLite table sizes were wrong
+- The inspector's own queries appeared in the query log
+- The dev widget appeared on the inspector's own pages
+
 ## [0.6.2] - 2026-03-30
 
 ### Changed

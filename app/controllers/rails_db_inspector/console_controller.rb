@@ -7,7 +7,7 @@ module RailsDbInspector
     def index
       connection = ActiveRecord::Base.connection
       @tables = connection.tables.reject { |t| t.match?(/^(schema_migrations|ar_internal_metadata)$/) }.sort
-      @adapter = connection.adapter_name.downcase
+      @adapter = RailsDbInspector::DatabaseAdapter.family(connection).to_s
       @allow_writes = RailsDbInspector.configuration.allow_console_writes
     end
 
@@ -31,7 +31,9 @@ module RailsDbInspector
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
       begin
-        result = connection.exec_query(sql)
+        result = RailsDbInspector::ConsoleQuery
+                   .new(connection, allow_writes: RailsDbInspector.configuration.allow_console_writes)
+                   .call(sql)
         elapsed = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round(2)
 
         render json: {

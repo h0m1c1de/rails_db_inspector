@@ -22,14 +22,16 @@ RSpec.describe RailsDbInspector::SqlSubscriber do
   end
 
   describe ".install!" do
+    after(:context) { described_class.uninstall! }
+
     it "subscribes to sql.active_record notifications" do
-      described_class.instance_variable_set(:@installed, false)
+      described_class.uninstall!
       expect(ActiveSupport::Notifications).to receive(:subscribe).with("sql.active_record")
       described_class.install!
     end
 
     it "only installs once" do
-      described_class.instance_variable_set(:@installed, false)
+      described_class.uninstall!
       allow(ActiveSupport::Notifications).to receive(:subscribe)
       described_class.install!
       described_class.install!
@@ -43,7 +45,7 @@ RSpec.describe RailsDbInspector::SqlSubscriber do
       # Install exactly once for all examples in this context.
       # Do NOT reset @installed — that stacks duplicate subscribers.
       before(:context) do
-        RailsDbInspector::SqlSubscriber.instance_variable_set(:@installed, false)
+        RailsDbInspector::SqlSubscriber.uninstall!
         RailsDbInspector::SqlSubscriber.install!
       end
 

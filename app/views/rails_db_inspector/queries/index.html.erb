@@ -58,7 +58,7 @@
             <h2 class="text-lg font-semibold text-red-900">N+1 Query Detection</h2>
             <p class="text-sm text-red-700">
               Found <%= pluralize(@n_plus_ones.length, 'potential N+1 pattern') %>.
-              These are repeated identical queries that likely belong in a single query with eager loading.
+              Each ran at least 3 times within one request, and likely belongs in a single query with eager loading.
             </p>
           </div>
         </div>
@@ -81,6 +81,12 @@
                 <div class="mt-2 flex items-center gap-4 text-xs text-red-700">
                   <span>Total time: <strong><%= format("%.1f", n1[:total_duration_ms]) %>ms</strong></span>
                   <span>Avg: <strong><%= format("%.1f", n1[:total_duration_ms] / n1[:count]) %>ms</strong> per query</span>
+                  <% if (origin = [ n1[:action], n1[:source] ].compact.join(" at ")).present? %>
+                    <span>From: <code class="font-mono"><%= origin %></code></span>
+                  <% end %>
+                  <% if n1[:request_count] > 1 %>
+                    <span>Seen in <strong><%= n1[:request_count] %></strong> requests</span>
+                  <% end %>
                 </div>
                 <div class="mt-2 bg-yellow-50 border border-yellow-200 rounded p-2">
                   <p class="text-xs text-yellow-800">

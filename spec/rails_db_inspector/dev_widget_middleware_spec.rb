@@ -81,6 +81,16 @@ RSpec.describe RailsDbInspector::DevWidgetMiddleware do
 
         expect(body.first).not_to include("rdi-widget")
       end
+
+      it "recognizes engine pages after routing has rewritten PATH_INFO" do
+        mounted = lambda do |request_env|
+          request_env["PATH_INFO"] = "/queries"
+          [ 200, { "Content-Type" => "text/html" }, [ "<body></body>" ] ]
+        end
+        _status, _headers, body = described_class.new(mounted).call("PATH_INFO" => "/db_inspector/queries")
+
+        expect(body.first).not_to include("rdi-widget")
+      end
     end
 
     context "when no mount path is found" do

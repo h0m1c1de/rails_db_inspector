@@ -201,8 +201,7 @@ RSpec.describe RailsDbInspector::ApplicationHelper, "coverage" do
 
     it "replaces $1 style params" do
       result = helper.send(:normalize_sql, "SELECT * FROM users WHERE id = $1")
-      # $1 becomes $? because \d+ is replaced first, then $ prefix remains
-      expect(result).to include("$?")
+      expect(result).to eq "SELECT * FROM users WHERE id = ?"
     end
 
     it "collapses whitespace" do

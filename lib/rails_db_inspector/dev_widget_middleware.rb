@@ -7,10 +7,12 @@ module RailsDbInspector
     end
 
     def call(env)
+      # Mounting rewrites PATH_INFO, so read it before the engine does
+      path = env["PATH_INFO"]
       status, headers, response = @app.call(env)
 
       # Only inject into HTML responses in development
-      return [ status, headers, response ] unless injectable?(status, headers, env)
+      return [ status, headers, response ] unless injectable?(status, headers, path)
 
       body = +""
       response.each { |part| body << part }
@@ -30,13 +32,13 @@ module RailsDbInspector
 
     private
 
-    def injectable?(status, headers, env)
+    def injectable?(status, headers, path)
       return false unless status == 200
       return false unless headers["Content-Type"]&.include?("text/html")
 
       # Don't inject into the engine's own pages
       mount_path = find_mount_path
-      return false if mount_path && env["PATH_INFO"]&.start_with?(mount_path)
+      return false if mount_path && path&.start_with?(mount_path)
 
       true
     end
@@ -54,6 +56,7 @@ module RailsDbInspector
 
     def render_widget(mount_path)
       queries_url = "#{mount_path}"
+      issues_url = "#{mount_path}/issues"
       schema_url = "#{mount_path}/schema"
 
       <<~HTML
@@ -91,6 +94,21 @@ module RailsDbInspector
             " onmouseover="this.style.background='#374151'" onmouseout="this.style.background='transparent'">
               <span style="margin-right: 8px; font-size: 16px;">🔍</span>
               Query Monitor
+            </a>
+            <a href="#{issues_url}" target="_blank" rel="noopener" style="
+              display: flex;
+              align-items: center;
+              padding: 8px 12px;
+              color: #e5e7eb;
+              text-decoration: none;
+              font-size: 13px;
+              font-weight: 500;
+              border-radius: 8px;
+              margin-bottom: 4px;
+              transition: background 0.15s;
+            " onmouseover="this.style.background='#374151'" onmouseout="this.style.background='transparent'">
+              <span style="margin-right: 8px; font-size: 16px;">⚠️</span>
+              Issues
             </a>
             <a href="#{schema_url}" target="_blank" rel="noopener" style="
               display: flex;
