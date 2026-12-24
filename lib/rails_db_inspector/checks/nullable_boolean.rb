@@ -9,7 +9,7 @@ module RailsDbInspector
         tables.flat_map do |table|
           context.columns(table).select { |column| column.type == :boolean && column.null }.map do |column|
             issue(
-              severity: :warning, table: table, columns: [ column.name ],
+              severity: :info, table: table, columns: [ column.name ],
               title: "#{table}.#{column.name} is a boolean with three states",
               detail: "NULL is neither true nor false, so where(#{column.name}: false) and " \
                       "where.not(#{column.name}: true) both skip those rows.",

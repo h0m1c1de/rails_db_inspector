@@ -1,0 +1,15 @@
+<article class="audit-issue">
+  <div class="audit-severity <%= issue.severity %>"><%= issue.severity.to_s.capitalize %></div>
+  <div>
+    <h3><%= issue.title %></h3>
+    <p><%= issue.detail %></p>
+    <% { "Query" => issue.evidence, "Suggested fix" => issue.fix }.each do |label, code| %>
+      <% next if code.blank? %>
+      <div class="audit-code">
+        <pre tabindex="0" aria-label="<%= label %>"><%= code %></pre>
+        <button type="button" data-copy aria-label="Copy <%= label.downcase %> for: <%= issue.title %>">Copy</button>
+      </div>
+    <% end %>
+    <div class="audit-key"><%= "#{issue.database} / " if name_database %><%= issue.key %></div>
+  </div>
+</article>

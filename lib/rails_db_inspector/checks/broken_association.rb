@@ -6,8 +6,9 @@ module RailsDbInspector
       category :integrity
 
       def call
-        context.models.reject { |model| habtm?(model) }.flat_map do |model|
-          model.reflect_on_all_associations.filter_map { |reflection| check(model, reflection) }
+        context.models.select { |model| ModelLoader.application_model?(model) && !habtm?(model) }.flat_map do |model|
+          model.reflect_on_all_associations.select { |reflection| context.declares?(model, reflection) }
+               .filter_map { |reflection| check(model, reflection) }
         end
       end
 

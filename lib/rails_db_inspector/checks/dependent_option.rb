@@ -11,6 +11,7 @@ module RailsDbInspector
       def call
         context.models.flat_map do |model|
           (model.reflect_on_all_associations(:has_many) + model.reflect_on_all_associations(:has_one))
+            .select { |reflection| context.declares?(model, reflection) }
             .filter_map { |reflection| check(model, reflection) }
         end
       end
@@ -19,6 +20,8 @@ module RailsDbInspector
 
       def check(model, reflection)
         return if reflection.through_reflection? || reflection.foreign_key.is_a?(Array)
+        # Audit trails and the like outlive their records on purpose
+        return unless ModelLoader.application_model?(reflection.klass)
 
         table = reflection.klass.table_name
         column = tables.include?(table) && context.column(table, reflection.foreign_key)

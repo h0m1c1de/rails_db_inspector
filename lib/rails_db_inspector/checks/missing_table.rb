@@ -7,6 +7,8 @@ module RailsDbInspector
 
       def call
         context.models.select(&:base_class?).filter_map do |model|
+          # Gems and Rails ship models for features the application may not use
+          next if model.table_name.match?(AuditContext::FRAMEWORK_TABLES) || !ModelLoader.application_model?(model)
           next if connection.data_source_exists?(model.table_name)
 
           issue(

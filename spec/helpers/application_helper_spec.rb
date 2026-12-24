@@ -2,6 +2,7 @@
 
 require "spec_helper"
 require_relative "../../app/helpers/rails_db_inspector/application_helper"
+require_relative "../../app/helpers/rails_db_inspector/application_helper/postgres_plan_renderer"
 
 # Create a test class that includes the helper, exposing private methods for testing
 class HelperTestHost

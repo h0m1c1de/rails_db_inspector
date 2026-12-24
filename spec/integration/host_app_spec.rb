@@ -27,6 +27,7 @@ module HostApp
         belongs_to :author
       end
     RUBY
+    "app/models/novelist.rb" => "class Novelist < Author; end",
     "app/models/unloadable.rb" => "raise 'this file is broken'",
     "app/controllers/books_controller.rb" => <<~RUBY
       class BooksController < ActionController::Base
@@ -98,6 +99,13 @@ RSpec.describe "The engine inside a Rails application" do
     CGI.unescapeHTML(last_response.body)
   end
 
+  # Rails eager loads in production, and in test when CI is set.
+  it "can be eager loaded" do
+    loader = Rails.autoloaders.main
+
+    expect { loader.eager_load_namespace(RailsDbInspector) }.not_to raise_error
+  end
+
   it "finds an N+1 and names the action and line that caused it" do
     get "/books"
     get "/inspect"
@@ -123,6 +131,16 @@ RSpec.describe "The engine inside a Rails application" do
     expect(last_response).to be_ok
     expect(body).to include("missing_not_null:authors.name", "missing_foreign_key:books.author_id", "3 identical authors queries")
     expect(body).not_to include("could not run")
+  end
+
+  it "folds a long run of similar issues, and shows a short one in full" do
+    connection.create_table(:flags, force: true) { |t| 6.times { |number| t.boolean "flag_#{number}" } }
+    get "/inspect/issues"
+
+    expect(body).to include("3 more like this: nullable boolean", "nullable_boolean:flags.flag_5")
+    expect(body.scan("<details").size).to eq 1
+  ensure
+    connection.drop_table(:flags, if_exists: true)
   end
 
   it "filters issues by severity and ignores an unknown one" do

@@ -26,6 +26,20 @@ module RailsDbInspector
         expect(issues).to be_empty
       end
 
+      it "ignores a column that holds the ids of several tables" do
+        create_table(:photos)
+        create_table(:notes) { |t| t.references :source, polymorphic: true; t.bigint :target_id }
+        model("Photo")
+        model("Note") do
+          belongs_to :source, polymorphic: true
+          belongs_to :photo, foreign_key: :source_id
+          belongs_to :target_user, class_name: "User", foreign_key: :target_id
+          belongs_to :target_photo, class_name: "Photo", foreign_key: :target_id
+        end
+
+        expect(issues.map(&:table)).not_to include("notes")
+      end
+
       it "ignores polymorphic associations" do
         create_table(:comments) { |t| t.references :subject, polymorphic: true }
         create_table(:posts)
@@ -50,6 +64,15 @@ module RailsDbInspector
         Post.insert_all([ { user_id: user.id }, { user_id: user.id + 1 }, { user_id: user.id + 2 }, { user_id: nil } ])
 
         expect(issues).to contain_exactly(have_attributes(severity: :critical, title: "2 orphaned rows in posts.user_id"))
+      end
+
+      it "tells a 0 that means none from a parent that is gone" do
+        connection.execute("INSERT INTO posts (user_id) VALUES (0), (0), (41)")
+
+        expect(issues).to contain_exactly(
+          have_attributes(key: "orphaned_records:posts.user_id", severity: :critical, title: /\A1 orphaned row /),
+          have_attributes(key: "orphaned_records:posts.user_id:zero", severity: :warning, title: /\A2 rows /)
+        )
       end
 
       it "suggests code that finds the same rows" do
@@ -87,9 +110,40 @@ module RailsDbInspector
         model("Post") { belongs_to :user }
 
         expect(issues).to contain_exactly(have_attributes(
-          key: "foreign_key_type_mismatch:posts.user_id", severity: :critical,
+          key: "foreign_key_type_mismatch:posts.user_id", severity: :warning,
           fix: "change_column :posts, :user_id, :bigint"
         ))
+
+        connection.execute("INSERT INTO users (id) VALUES (1500000000)")
+        expect(issues.map(&:severity)).to eq [ :critical ]
+      end
+    end
+
+    on_databases(:postgres) do
+      it "accepts a bigint pointing at an integer, which always fits" do
+        create_table(:users, id: :integer)
+        create_table(:posts) { |t| t.bigint :user_id }
+        model("User")
+        model("Post") { belongs_to :user }
+
+        expect(issues).to be_empty
+      end
+    end
+
+    on_databases(:mysql) do
+      it "notes that a bigint pointing at an integer rules out a foreign key, with a fix that works" do
+        create_table(:users, id: :integer)
+        create_table(:posts) { |t| t.bigint :user_id }
+        model("User")
+        model("Post") { belongs_to :user }
+
+        found = issues
+        expect(found).to contain_exactly(have_attributes(severity: :info))
+
+        connection.instance_eval(found.first.fix)
+        connection.schema_cache.clear!
+        expect(issues).to be_empty
+        expect { connection.execute("INSERT INTO users () VALUES ()") }.not_to raise_error
       end
     end
 
@@ -150,6 +204,14 @@ module RailsDbInspector
         model("Phantom")
 
         expect(keys).to eq [ "missing_table:phantoms:Phantom" ]
+      end
+
+      it "ignores models that a gem or Rails brings along" do
+        gem_model = model("Payment")
+        model("RichText") { self.table_name = "action_text_rich_texts" }
+        allow(ModelLoader).to receive(:application_model?).with(gem_model).and_return(false)
+
+        expect(issues).to be_empty
       end
 
       it "accepts a model backed by a view" do
@@ -295,6 +357,18 @@ module RailsDbInspector
         model("User") { has_many :posts }
 
         expect(issues.first.detail).to include("raises a foreign key error")
+      end
+
+      it "reports an inherited association once, and leaves out those a gem provides" do
+        create_table(:posts) { |t| t.bigint :user_id }
+        connection.add_column :users, :type, :string
+        user = model("User") { has_many :posts }
+        post = model("Post")
+        model("Admin", parent: user)
+        expect(issues.map(&:subject)).to eq [ "User#posts" ]
+
+        allow(ModelLoader).to receive(:application_model?).with(post).and_return(false)
+        expect(issues).to be_empty
       end
 
       it "accepts a dependent option or a cascading foreign key" do

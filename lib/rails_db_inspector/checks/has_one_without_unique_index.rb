@@ -7,7 +7,8 @@ module RailsDbInspector
 
       def call
         context.models.flat_map do |model|
-          model.reflect_on_all_associations(:has_one).filter_map { |reflection| check(model, reflection) }
+          model.reflect_on_all_associations(:has_one).select { |reflection| context.declares?(model, reflection) }
+               .filter_map { |reflection| check(model, reflection) }
         end
       end
 

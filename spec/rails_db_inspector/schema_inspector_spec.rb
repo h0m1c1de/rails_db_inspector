@@ -51,12 +51,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
 
       # Stub ActiveRecord model lookup
       allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
     end
 
     it "filters out schema_migrations and ar_internal_metadata" do
@@ -134,12 +129,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       allow(connection).to receive(:quote_table_name).and_return("\"users\"")
       allow(connection).to receive(:select_value).and_return(5)
       allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
     end
 
     it "returns empty foreign keys when not supported" do
@@ -158,12 +148,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       allow(connection).to receive(:quote_table_name).and_return("\"users\"")
       allow(connection).to receive(:select_value).and_raise(StandardError, "connection lost")
       allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
     end
 
     it "returns nil when counting fails" do
@@ -183,12 +168,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       allow(connection).to receive(:quote_table_name).and_return("\"comments\"")
       allow(connection).to receive(:select_value).and_return(0)
       allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
     end
 
     it "detects polymorphic column pairs" do
@@ -297,12 +277,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
 
       it "populates associations from reflections" do
         allow(ActiveRecord::Base).to receive(:descendants).and_return([ model_class ])
-        stub_const("Rails", double(
-          application: double(
-            config: double(paths: { "app/models" => [] }),
-            eager_load!: nil
-          )
-        ))
+        allow(RailsDbInspector::ModelLoader).to receive(:load!)
 
         schema = inspector.introspect
         assocs = schema["users"][:associations]
@@ -318,12 +293,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
     context "when no model is found" do
       it "returns empty associations" do
         allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-        stub_const("Rails", double(
-          application: double(
-            config: double(paths: { "app/models" => [] }),
-            eager_load!: nil
-          )
-        ))
+        allow(RailsDbInspector::ModelLoader).to receive(:load!)
 
         schema = inspector.introspect
         expect(schema["users"][:associations]).to eq []
@@ -622,12 +592,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
 
   describe "#suggest_uniqueness_indexes" do
     before do
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
     end
 
     it "suggests unique index for validates_uniqueness_of" do
@@ -748,7 +713,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
     it "suggests partial index for skewed boolean column" do
       allow(connection).to receive(:quote_table_name).and_return('"users"')
       allow(connection).to receive(:quote_column_name).and_return('"active"')
-      allow(connection).to receive(:select_value).and_return(200, 950, 50)
+      allow(connection).to receive(:select_value).and_return(2000, 1900, 100)
 
       columns = [
         { name: "id", type: "integer" },
