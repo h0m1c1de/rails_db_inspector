@@ -35,6 +35,8 @@ jobs:
         run: bin/rubocop -f github
 
   test:
+    # Branch protection requires these exact names
+    name: ${{ matrix.job_name || format('test ({0})', matrix.ruby-version) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -44,6 +46,7 @@ jobs:
         include:
           - ruby-version: '3.2'
             gemfile: gemfiles/rails_7_1.gemfile
+            job_name: test (3.2, Rails 7.1)
     services:
       postgres:
         image: postgres:16
