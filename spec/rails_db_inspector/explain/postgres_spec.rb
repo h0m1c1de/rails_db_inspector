@@ -13,7 +13,7 @@ RSpec.describe RailsDbInspector::Explain::Postgres do
         result = double("result", rows: [ [ plan_json ] ])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN (FORMAT JSON) SELECT * FROM users")
+          .with("EXPLAIN (FORMAT JSON) SELECT * FROM users", "EXPLAIN", [])
           .and_return(result)
 
         output = explainer.explain("SELECT * FROM users")
@@ -29,7 +29,7 @@ RSpec.describe RailsDbInspector::Explain::Postgres do
         result = double("result", rows: [ [ plan_json ] ])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN (FORMAT JSON) SELECT 1")
+          .with("EXPLAIN (FORMAT JSON) SELECT 1", "EXPLAIN", [])
           .and_return(result)
 
         explainer.explain("EXPLAIN SELECT 1")
@@ -40,7 +40,7 @@ RSpec.describe RailsDbInspector::Explain::Postgres do
         result = double("result", rows: [ [ plan_json ] ])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN (FORMAT JSON) SELECT 1")
+          .with("EXPLAIN (FORMAT JSON) SELECT 1", "EXPLAIN", [])
           .and_return(result)
 
         explainer.explain("EXPLAIN (ANALYZE) SELECT 1")
@@ -53,7 +53,7 @@ RSpec.describe RailsDbInspector::Explain::Postgres do
         result = double("result", rows: [ [ plan_json ] ])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) SELECT * FROM users")
+          .with("EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) SELECT * FROM users", "EXPLAIN", [])
           .and_return(result)
 
         output = explainer.explain("SELECT * FROM users", analyze: true)

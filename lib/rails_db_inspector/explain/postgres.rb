@@ -9,7 +9,7 @@ module RailsDbInspector
         @connection = connection
       end
 
-      def explain(sql, analyze: false)
+      def explain(sql, analyze: false, binds: [])
         # Strip any existing EXPLAIN prefix to prevent doubling
         clean_sql = sql.sub(/\A\s*EXPLAIN\s*(\([^)]*\))?\s*/i, "")
 
@@ -21,7 +21,7 @@ module RailsDbInspector
             "EXPLAIN (FORMAT JSON) #{clean_sql}"
           end
 
-        result = @connection.exec_query(statement)
+        result = @connection.exec_query(statement, "EXPLAIN", binds)
         raw = result.rows.dig(0, 0)
         plan = raw.is_a?(String) ? JSON.parse(raw) : raw
 

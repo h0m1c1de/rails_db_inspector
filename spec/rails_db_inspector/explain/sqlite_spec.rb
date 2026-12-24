@@ -20,7 +20,7 @@ RSpec.describe RailsDbInspector::Explain::Sqlite do
         )
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN QUERY PLAN SELECT * FROM users")
+          .with("EXPLAIN QUERY PLAN SELECT * FROM users", "EXPLAIN", [])
           .and_return(result)
 
         output = explainer.explain("SELECT * FROM users")
@@ -36,7 +36,7 @@ RSpec.describe RailsDbInspector::Explain::Sqlite do
         result = double("result", columns: [], rows: [])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN QUERY PLAN SELECT 1")
+          .with("EXPLAIN QUERY PLAN SELECT 1", "EXPLAIN", [])
           .and_return(result)
 
         explainer.explain("EXPLAIN QUERY PLAN SELECT 1")
@@ -46,7 +46,7 @@ RSpec.describe RailsDbInspector::Explain::Sqlite do
         result = double("result", columns: [], rows: [])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN QUERY PLAN SELECT 1")
+          .with("EXPLAIN QUERY PLAN SELECT 1", "EXPLAIN", [])
           .and_return(result)
 
         explainer.explain("EXPLAIN SELECT 1")
@@ -72,7 +72,7 @@ RSpec.describe RailsDbInspector::Explain::Sqlite do
         allow(connection).to receive(:select_value).with(/SELECT COUNT/).and_return(500)
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN QUERY PLAN SELECT * FROM users WHERE email = 'test'")
+          .with("EXPLAIN QUERY PLAN SELECT * FROM users WHERE email = 'test'", "EXPLAIN", [])
           .and_return(result)
 
         output = explainer.explain("SELECT * FROM users WHERE email = 'test'", analyze: true)

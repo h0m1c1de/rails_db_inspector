@@ -15,7 +15,7 @@ RSpec.describe RailsDbInspector::Explain::MySql do
         )
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN SELECT * FROM users")
+          .with("EXPLAIN SELECT * FROM users", "EXPLAIN", [])
           .and_return(result)
 
         output = explainer.explain("SELECT * FROM users")
@@ -30,7 +30,7 @@ RSpec.describe RailsDbInspector::Explain::MySql do
         result = double("result", columns: [], rows: [])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN SELECT 1")
+          .with("EXPLAIN SELECT 1", "EXPLAIN", [])
           .and_return(result)
 
         explainer.explain("EXPLAIN SELECT 1")
@@ -40,7 +40,7 @@ RSpec.describe RailsDbInspector::Explain::MySql do
         result = double("result", columns: [], rows: [])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN SELECT 1")
+          .with("EXPLAIN SELECT 1", "EXPLAIN", [])
           .and_return(result)
 
         explainer.explain("EXPLAIN ANALYZE SELECT 1")
@@ -52,7 +52,7 @@ RSpec.describe RailsDbInspector::Explain::MySql do
         result = double("result", columns: [ "EXPLAIN" ], rows: [ [ "-> Table scan" ] ])
 
         expect(connection).to receive(:exec_query)
-          .with("EXPLAIN ANALYZE SELECT * FROM users")
+          .with("EXPLAIN ANALYZE SELECT * FROM users", "EXPLAIN", [])
           .and_return(result)
 
         output = explainer.explain("SELECT * FROM users", analyze: true)

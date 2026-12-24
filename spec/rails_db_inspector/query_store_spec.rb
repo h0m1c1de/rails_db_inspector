@@ -113,6 +113,13 @@ RSpec.describe RailsDbInspector::QueryStore do
   end
 
   describe "normalize_binds" do
+    it "keeps the original binds so the query can be explained later" do
+      bind = double("bind", name: "id", value_before_type_cast: "42", type: nil)
+
+      expect(store.add(**base_attrs.merge(binds: [ bind ])).raw_binds).to eq [ bind ]
+      expect(store.add(**base_attrs.merge(binds: nil)).raw_binds).to eq []
+    end
+
     it "handles ActiveRecord-style bind objects with name and value_before_type_cast" do
       bind = double("bind", name: "id", value_before_type_cast: 42, type: double(type: :integer))
       q = store.add(**base_attrs.merge(binds: [ bind ]))

@@ -27,7 +27,7 @@ module RailsDbInspector
       end
 
       explainer = RailsDbInspector::Explain.for_connection(ActiveRecord::Base.connection)
-      @explain = explainer.explain(@query.sql, analyze: analyze)
+      @explain = explainer.explain(@query.sql, analyze: analyze, binds: @query.raw_binds)
       @tables = ActiveRecord::Base.connection.tables.reject { |t| t.match?(/^(schema_migrations|ar_internal_metadata)$/) }.sort
     rescue RailsDbInspector::Explain::DangerousQuery => e
       render plain: e.message, status: :unprocessable_entity
