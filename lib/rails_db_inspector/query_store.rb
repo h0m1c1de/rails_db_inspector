@@ -13,6 +13,7 @@ module RailsDbInspector
       :sql,
       :name,
       :binds,
+      :raw_binds,
       :duration_ms,
       :connection_id,
       :timestamp,
@@ -36,6 +37,8 @@ module RailsDbInspector
         sql: sql,
         name: name,
         binds: normalize_binds(binds),
+        # Kept as ActiveRecord sent them, so EXPLAIN can cast them the same way
+        raw_binds: binds.is_a?(Array) ? binds.dup.freeze : [],
         duration_ms: duration_ms.to_f,
         connection_id: connection_id,
         timestamp: timestamp,

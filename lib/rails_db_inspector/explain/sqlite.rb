@@ -7,7 +7,7 @@ module RailsDbInspector
         @connection = connection
       end
 
-      def explain(sql, analyze: false)
+      def explain(sql, analyze: false, binds: [])
         # Strip any existing EXPLAIN prefix to prevent doubling
         clean_sql = sql.sub(/\A\s*EXPLAIN\s*(QUERY\s+PLAN)?\s*/i, "")
 
@@ -19,7 +19,7 @@ module RailsDbInspector
             "EXPLAIN QUERY PLAN #{clean_sql}"
           end
 
-        result = @connection.exec_query(statement)
+        result = @connection.exec_query(statement, "EXPLAIN", binds)
 
         plan = result.rows.map do |row|
           {

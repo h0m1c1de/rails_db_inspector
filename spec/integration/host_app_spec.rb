@@ -74,6 +74,7 @@ RSpec.describe "The engine inside a Rails application" do
   let(:app) { HostApp.boot }
   let(:store) { RailsDbInspector::QueryStore.instance }
   let(:connection) { ActiveRecord::Base.connection }
+  let(:database) { nil }
 
   after(:all) { FileUtils.remove_entry(HostApp::ROOT) }
 
@@ -81,7 +82,7 @@ RSpec.describe "The engine inside a Rails application" do
     RailsDbInspector::SqlSubscriber.uninstall!
     app
     RailsDbInspector::SqlSubscriber.install!
-    ActiveRecord::Base.establish_connection
+    ActiveRecord::Base.establish_connection(database)
     connection.create_table(:authors, force: true) { |t| t.string :name; t.string :type }
     connection.create_table(:books, force: true) { |t| t.bigint :author_id }
     3.times { |number| Book.create!(author: Author.create!(name: "Author #{number}")) }
@@ -161,6 +162,33 @@ RSpec.describe "The engine inside a Rails application" do
     expect(last_response).to be_ok
     get "/inspect/queries/#{id}/explain"
     expect(last_response).to be_ok
+  end
+
+  if DatabaseExamples::URLS.key?(:postgres)
+    context "on PostgreSQL" do
+      let(:database) { DatabaseExamples::URLS.fetch(:postgres) }
+
+      before { Author.where(name: "Author 1").to_a }
+
+      after { %i[books authors].each { |table| connection.drop_table(table, if_exists: true) } }
+
+      it "explains a captured query that has bind parameters" do
+        captured = store.all.last
+        expect(captured.sql).to include("$1")
+
+        get "/inspect/queries/#{captured.id}/explain"
+        expect(last_response).to be_ok
+        expect(body).to include("Seq Scan")
+      end
+
+      it "runs EXPLAIN ANALYZE on a captured query that has bind parameters" do
+        RailsDbInspector.configuration.allow_explain_analyze = true
+
+        get "/inspect/queries/#{store.all.last.id}/explain?analyze=true"
+        expect(last_response).to be_ok
+        expect(body).to include("EXPLAIN ANALYZE")
+      end
+    end
   end
 
   it "runs reads in the console and refuses writes" do
