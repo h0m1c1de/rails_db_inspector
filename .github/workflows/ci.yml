@@ -9,7 +9,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     env:
-      RUBY_VERSION: ruby-4.0.0
+      RUBY_VERSION: ruby-4.0
       RUBOCOP_CACHE_ROOT: tmp/rubocop
     steps:
       - name: Checkout code
@@ -40,11 +40,39 @@ jobs:
       fail-fast: false
       matrix:
         ruby-version: ['3.2', '3.3', '3.4']
+        gemfile: [Gemfile]
+        include:
+          - ruby-version: '3.2'
+            gemfile: gemfiles/rails_7_1.gemfile
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: rdi_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: rdi_test
+          MYSQL_USER: rdi
+          MYSQL_PASSWORD: rdi
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u rdi -prdi"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/${{ matrix.gemfile }}
+      BUNDLE_WITH: databases
+      RDI_POSTGRES_URL: postgresql://postgres@127.0.0.1:5432/rdi_test
+      RDI_MYSQL_URL: trilogy://rdi:rdi@127.0.0.1:3306/rdi_test
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Set up Ruby ${{ matrix.ruby-version }}
+      - name: Set up Ruby ${{ matrix.ruby-version }} (${{ matrix.gemfile }})
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: ${{ matrix.ruby-version }}
