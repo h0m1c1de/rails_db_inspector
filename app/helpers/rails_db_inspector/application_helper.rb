@@ -89,67 +89,18 @@ module RailsDbInspector
     end
 
     def detect_n_plus_one(queries)
-      return [] if queries.length < 3
-
-      # Normalize queries by replacing literal values with placeholders
-      normalized = queries.map do |q|
-        {
-          query: q,
-          normalized: normalize_sql(q.sql)
-        }
-      end
-
-      # Group by normalized SQL
-      groups = normalized.group_by { |entry| entry[:normalized] }
-
-      # Find N+1 patterns: same normalized query appearing 3+ times
-      n_plus_ones = []
-      groups.each do |normalized_sql, entries|
-        next if entries.length < 3
-        next if normalized_sql.strip.empty?
-
-        # Skip schema/transaction queries
-        next if normalized_sql =~ /\A(BEGIN|COMMIT|ROLLBACK|SET|SHOW)\b/i
-
-        sample_query = entries.first[:query]
-        total_duration = entries.sum { |e| e[:query].duration_ms }
-
-        # Try to extract the table name
-        table = normalized_sql.match(/FROM\s+"?(\w+)"?/i)&.captures&.first || "unknown"
-
-        n_plus_ones << {
-          normalized_sql: normalized_sql,
-          count: entries.length,
-          queries: entries.map { |e| e[:query] },
-          sample: sample_query,
-          total_duration_ms: total_duration,
-          table: table,
-          name: sample_query.name
-        }
-      end
-
-      # Sort by count descending (worst offenders first)
-      n_plus_ones.sort_by { |n| -n[:count] }
+      RailsDbInspector::QueryAnalysis.repeated(queries)
     end
 
     private
 
     def normalize_sql(sql)
-      normalized = sql.dup
-      # Remove SQL comments like /*...*/ (Rails marginal annotations)
-      normalized.gsub!(/\/\*.*?\*\//m, "")
-      # Replace string literals 'value' with ?
-      normalized.gsub!(/'[^']*'/, "?")
-      # Replace numeric literals (integers and floats)
-      normalized.gsub!(/\b\d+(\.\d+)?\b/, "?")
-      # Replace $1, $2 style bind params
-      normalized.gsub!(/\$\d+/, "?")
-      # Collapse whitespace
-      normalized.gsub!(/\s+/, " ")
-      normalized.strip
+      RailsDbInspector::QueryAnalysis.normalize(sql)
     end
 
     def extract_controller_action_from_sql(query)
+      return query.action if query.action.present?
+
       sql = query.sql.to_s
 
       # Look for controller and action in SQL comments
@@ -259,6 +210,7 @@ module RailsDbInspector
           row_count: info[:row_count],
           associations: (info[:associations] || []).map { |a| { name: a[:name], macro: a[:macro], target_table: a[:target_table], foreign_key: a[:foreign_key], through: a[:through] } },
           missing_indexes: info[:missing_indexes] || [],
+          index_suggestions: (info[:index_suggestions] || []).map { |s| s.slice(:columns, :reason, :message, :sql, :migration) },
           polymorphic_columns: (info[:polymorphic_columns] || []).map { |p| { name: p[:name], type_column: p[:type_column], id_column: p[:id_column] } }
         }
       end

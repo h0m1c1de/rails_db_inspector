@@ -3,7 +3,7 @@
 require "spec_helper"
 
 RSpec.describe RailsDbInspector::SchemaInspector do
-  let(:connection) { double("connection") }
+  let(:connection) { double("connection", adapter_name: "SQLite") }
   subject(:inspector) { described_class.new(connection) }
 
   let(:column_id) do
@@ -1083,13 +1083,14 @@ RSpec.describe RailsDbInspector::SchemaInspector do
         allow(connection).to receive(:adapter_name).and_return("PostgreSQL")
         allow(connection).to receive(:tables).and_return(%w[users posts schema_migrations ar_internal_metadata])
         allow(connection).to receive(:quote_table_name) { |t| "\"#{t}\"" }
+        allow(connection).to receive(:quote) { |value| "'#{value}'" }
       end
 
       it "returns size info per table" do
-        allow(connection).to receive(:select_value).with("SELECT pg_total_relation_size('users')").and_return(65536)
-        allow(connection).to receive(:select_value).with("SELECT pg_relation_size('users')").and_return(49152)
-        allow(connection).to receive(:select_value).with("SELECT pg_total_relation_size('posts')").and_return(131072)
-        allow(connection).to receive(:select_value).with("SELECT pg_relation_size('posts')").and_return(98304)
+        allow(connection).to receive(:select_value).with("SELECT pg_total_relation_size('\"users\"')").and_return(65536)
+        allow(connection).to receive(:select_value).with("SELECT pg_relation_size('\"users\"')").and_return(49152)
+        allow(connection).to receive(:select_value).with("SELECT pg_total_relation_size('\"posts\"')").and_return(131072)
+        allow(connection).to receive(:select_value).with("SELECT pg_relation_size('\"posts\"')").and_return(98304)
         allow(connection).to receive(:select_value).with(/SELECT COUNT/).and_return(100)
 
         sizes = inspector.table_sizes
@@ -1134,8 +1135,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       end
 
       it "returns size info using dbstat" do
-        allow(connection).to receive(:select_value).with("PRAGMA page_size").and_return(4096)
-        allow(connection).to receive(:select_value).with(/SELECT SUM/).and_return(10)
+        allow(connection).to receive(:select_value).with(/SELECT SUM\(pgsize\)/).and_return(40960)
         allow(connection).to receive(:select_value).with(/SELECT COUNT/).and_return(25)
 
         sizes = inspector.table_sizes
@@ -1146,7 +1146,6 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       end
 
       it "handles missing dbstat gracefully" do
-        allow(connection).to receive(:select_value).with("PRAGMA page_size").and_return(4096)
         allow(connection).to receive(:select_value).with(/SELECT SUM/).and_raise(StandardError.new("no such table: dbstat"))
         allow(connection).to receive(:select_value).with(/SELECT COUNT/).and_return(25)
 

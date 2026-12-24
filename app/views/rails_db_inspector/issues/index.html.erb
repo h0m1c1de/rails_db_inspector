@@ -1,0 +1,98 @@
+<% content_for :head do %>
+<style>
+  .audit { max-width: 72rem; margin: 0 auto; color: #1c1917; font-size: 1rem; line-height: 1.5; }
+  .audit h1 { font-size: 2rem; line-height: 1.2; font-weight: 700; letter-spacing: -0.02em; }
+  .audit-lede { margin-top: .5rem; max-width: 60ch; color: #57534e; }
+  .audit-filter { display: flex; flex-wrap: wrap; gap: 0 2rem; margin: 2.5rem 0 0; border-bottom: 1px solid #a8a29e; }
+  .audit-filter a { display: flex; align-items: baseline; gap: .5rem; padding: .75rem 0; margin-bottom: -1px; color: #57534e; border-bottom: 3px solid transparent; }
+  .audit-filter a:hover { color: #1c1917; border-color: #a8a29e; }
+  .audit-filter a[aria-current] { color: #1c1917; border-color: #1c1917; font-weight: 600; }
+  .audit-filter strong { font-size: 1.5rem; font-variant-numeric: tabular-nums; color: #1c1917; }
+  .audit a:focus-visible, .audit button:focus-visible, .audit pre:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+  .audit h2 { margin-top: 3rem; font-size: 1.25rem; font-weight: 700; }
+  .audit-issue { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: 0 1.5rem; padding: 1.5rem 0; border-bottom: 1px solid #d6d3d1; }
+  .audit-severity { font-size: .875rem; font-weight: 700; line-height: 1.625rem; }
+  .audit-severity.critical { color: #991b1b; }
+  .audit-severity.warning { color: #854d0e; }
+  .audit-severity.info { color: #44403c; }
+  .audit-issue h3 { font-size: 1.0625rem; line-height: 1.625rem; font-weight: 600; overflow-wrap: anywhere; }
+  .audit-issue p { margin-top: .25rem; max-width: 70ch; color: #44403c; overflow-wrap: anywhere; }
+  .audit-code { position: relative; margin-top: .75rem; }
+  .audit-code pre { padding: .75rem 5rem .75rem 1rem; overflow-x: auto; background: #f5f5f4; border-left: 3px solid #78716c; font: .8125rem/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .audit-code button { position: absolute; top: .375rem; right: .375rem; min-height: 1.75rem; padding: 0 .625rem; background: #fff; border: 1px solid #78716c; font-size: .8125rem; }
+  .audit-key { margin-top: .75rem; font: .75rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #57534e; overflow-wrap: anywhere; }
+  .audit-failures { margin-top: 2rem; padding: 1rem 0 1rem 1rem; border-left: 3px solid #991b1b; }
+  @media (max-width: 40rem) { .audit-issue { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<% end %>
+
+<div class="audit">
+  <h1>Issues</h1>
+  <p class="audit-lede">
+    Checked your models, your schema, and the <%= pluralize(RailsDbInspector::QueryStore.instance.all.size, "query") %>
+    captured so far. Use the app for a while, then reload to check more queries.
+  </p>
+
+  <nav class="audit-filter" aria-label="Filter by severity">
+    <%= link_to issues_path, "aria-current": ("page" if @severity.nil?) do %>
+      <strong><%= @audit.issues.size %></strong> All
+    <% end %>
+    <% @audit.counts.each do |severity, count| %>
+      <%= link_to issues_path(severity: severity), "aria-current": ("page" if @severity == severity.to_s) do %>
+        <strong><%= count %></strong> <%= severity.to_s.capitalize %>
+      <% end %>
+    <% end %>
+  </nav>
+
+  <% if @audit.failures.any? %>
+    <section class="audit-failures">
+      <strong><%= pluralize(@audit.failures.size, "check") %> could not run, so this list may be incomplete.</strong>
+      <ul>
+        <% @audit.failures.each do |failure| %>
+          <li><%= failure.check %> on <%= failure.database %>: <%= failure.message %></li>
+        <% end %>
+      </ul>
+    </section>
+  <% end %>
+
+  <% if @issues.empty? %>
+    <h2>Nothing found<%= " at this severity" if @severity %></h2>
+  <% end %>
+
+  <% databases = @issues.map(&:database).uniq %>
+  <% @issues.group_by(&:category).each do |category, issues| %>
+    <section aria-labelledby="category-<%= category %>">
+      <h2 id="category-<%= category %>"><%= category.to_s.capitalize %></h2>
+      <% issues.each do |issue| %>
+        <article class="audit-issue">
+          <div class="audit-severity <%= issue.severity %>"><%= issue.severity.to_s.capitalize %></div>
+          <div>
+            <h3><%= issue.title %></h3>
+            <p><%= issue.detail %></p>
+            <% { "Query" => issue.evidence, "Suggested fix" => issue.fix }.each do |label, code| %>
+              <% next if code.blank? %>
+              <div class="audit-code">
+                <pre tabindex="0" aria-label="<%= label %>"><%= code %></pre>
+                <button type="button" data-copy aria-label="Copy <%= label.downcase %> for: <%= issue.title %>">Copy</button>
+              </div>
+            <% end %>
+            <div class="audit-key"><%= "#{issue.database} / " if databases.many? %><%= issue.key %></div>
+          </div>
+        </article>
+      <% end %>
+    </section>
+  <% end %>
+</div>
+
+<% content_for :scripts do %>
+<script>
+  document.addEventListener('click', function(event) {
+    var button = event.target.closest('[data-copy]');
+    if (!button) return;
+    navigator.clipboard.writeText(button.previousElementSibling.textContent).then(function() {
+      button.textContent = 'Copied';
+      setTimeout(function() { button.textContent = 'Copy'; }, 1500);
+    });
+  });
+</script>
+<% end %>

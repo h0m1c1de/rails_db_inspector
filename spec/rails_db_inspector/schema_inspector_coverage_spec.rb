@@ -3,7 +3,7 @@
 require "spec_helper"
 
 RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
-  let(:connection) { double("connection") }
+  let(:connection) { double("connection", adapter_name: "SQLite") }
   subject(:inspector) { described_class.new(connection) }
 
   let(:column_id) do

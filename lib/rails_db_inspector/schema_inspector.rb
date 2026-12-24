@@ -12,7 +12,6 @@ module RailsDbInspector
 
     # Returns a hash of table_name => { columns:, indexes:, foreign_keys: }
     def introspect
-      tables = connection.tables.sort - IGNORED_TABLES
       schema = {}
 
       tables.each do |table|
@@ -37,11 +36,25 @@ module RailsDbInspector
       schema
     end
 
+    def index_suggestions(table)
+      columns = introspect_columns(table)
+      detect_index_suggestions(table, columns, introspect_indexes(table),
+                               detect_polymorphic_columns(columns), introspect_associations(table))
+    end
+
+    def missing_indexes(table)
+      detect_missing_indexes(introspect_columns(table), introspect_indexes(table))
+    end
+
+    def polymorphic_columns(table)
+      detect_polymorphic_columns(introspect_columns(table))
+    end
+
     # Returns relationships between tables for visualization
     def relationships
       rels = []
 
-      (connection.tables.sort - IGNORED_TABLES).each do |table|
+      tables.each do |table|
         # Foreign key-based relationships
         if connection.respond_to?(:foreign_keys)
           connection.foreign_keys(table).each do |fk|
@@ -60,7 +73,7 @@ module RailsDbInspector
           next unless col.name.end_with?("_id")
 
           referenced_table = col.name.sub(/_id\z/, "").pluralize
-          next unless connection.tables.include?(referenced_table)
+          next unless tables.include?(referenced_table)
 
           # Skip if already covered by a foreign key
           already_covered = rels.any? do |r|
@@ -83,6 +96,19 @@ module RailsDbInspector
 
     private
 
+    def tables
+      @tables ||= connection.tables.sort - IGNORED_TABLES
+    end
+
+    def family
+      @family ||= DatabaseAdapter.family(connection)
+    end
+
+    # MySQL has no partial indexes, and DROP INDEX there needs the table name.
+    def mysql?
+      family == :mysql
+    end
+
     def introspect_columns(table)
       connection.columns(table).map do |col|
         {
@@ -98,8 +124,11 @@ module RailsDbInspector
       connection.indexes(table).map do |idx|
         {
           name: idx.name,
-          columns: idx.columns,
-          unique: idx.unique
+          # Expression indexes report their columns as a single SQL string.
+          columns: Array(idx.columns),
+          unique: idx.unique,
+          where: (idx.where if idx.respond_to?(:where)),
+          using: (idx.using if idx.respond_to?(:using))
         }
       end
     end
@@ -122,6 +151,13 @@ module RailsDbInspector
     end
 
     def safe_row_count(table)
+      @row_counts ||= {}
+      return @row_counts[table] if @row_counts.key?(table)
+
+      @row_counts[table] = count_rows(table)
+    end
+
+    def count_rows(table)
       quoted = connection.quote_table_name(table)
       result = connection.select_value("SELECT COUNT(*) FROM #{quoted}")
       result.to_i
@@ -134,13 +170,12 @@ module RailsDbInspector
     # Returns a hash of table_name => { data_size:, index_size:, total_size:, row_count: }
     # Sizes are in bytes. Returns nil for unsupported adapters.
     def table_sizes
-      adapter = connection.adapter_name.downcase
-      case adapter
-      when /postgres/
+      case family
+      when :postgres
         postgres_table_sizes
-      when /mysql/
+      when :mysql
         mysql_table_sizes
-      when /sqlite/
+      when :sqlite
         sqlite_table_sizes
       else
         {}
@@ -152,12 +187,11 @@ module RailsDbInspector
     private
 
     def postgres_table_sizes
-      tables = connection.tables.sort - IGNORED_TABLES
       sizes = {}
       tables.each do |table|
-        quoted = connection.quote_table_name(table)
-        total = connection.select_value("SELECT pg_total_relation_size('#{table}')").to_i
-        table_only = connection.select_value("SELECT pg_relation_size('#{table}')").to_i
+        regclass = connection.quote(connection.quote_table_name(table))
+        total = connection.select_value("SELECT pg_total_relation_size(#{regclass})").to_i
+        table_only = connection.select_value("SELECT pg_relation_size(#{regclass})").to_i
         index_size = total - table_only
         row_count = safe_row_count(table)
         sizes[table] = { data_size: table_only, index_size: index_size, total_size: total, row_count: row_count }
@@ -184,17 +218,13 @@ module RailsDbInspector
     end
 
     def sqlite_table_sizes
-      tables = connection.tables.sort - IGNORED_TABLES
-      page_size = connection.select_value("PRAGMA page_size").to_i
       sizes = {}
       tables.each do |table|
-        # SQLite doesn't provide per-table sizes easily; estimate via page_count
-        # Use dbstat if available, otherwise estimate from row count
+        # The dbstat virtual table is a compile time option, so it may be missing.
         begin
-          pages = connection.select_value("SELECT SUM(pageno) FROM dbstat WHERE name = '#{table}'")
-          total = pages.to_i * page_size
+          size = connection.select_value("SELECT SUM(pgsize) FROM dbstat WHERE name = '#{table}'")
+          total = size&.to_i
         rescue StandardError
-          # dbstat not available, rough estimate
           total = nil
         end
         row_count = safe_row_count(table)
@@ -226,9 +256,18 @@ module RailsDbInspector
       []
     end
 
-    # Detect _id columns that lack a corresponding index
+    # Detect _id columns that no index can serve. Only the leading column of an
+    # index supports lookups on that column alone. A polymorphic id is always
+    # queried together with its type, so any index covering both counts.
     def detect_missing_indexes(columns, indexes)
-      indexed_columns = indexes.flat_map { |idx| idx[:columns] }.to_set
+      full_indexes = indexes.reject { |idx| idx[:where] }
+      indexed_columns = full_indexes.map { |idx| idx[:columns].first }.to_set
+      full_indexes.each do |idx|
+        idx[:columns].grep(/_type\z/).each do |type_column|
+          id_column = type_column.sub(/_type\z/, "_id")
+          indexed_columns << id_column if idx[:columns].first(2).sort == [ id_column, type_column ].sort
+        end
+      end
 
       columns
         .select { |col| col[:name].end_with?("_id") }
@@ -360,6 +399,7 @@ module RailsDbInspector
 
       column_usage = Hash.new(0)
       composite_candidates = Hash.new(0)
+      column_order = {}
 
       queries.each do |query|
         sql = query.sql.to_s
@@ -371,10 +411,15 @@ module RailsDbInspector
         # Track individual column usage
         (where_columns + order_columns).each { |col| column_usage[col] += 1 }
 
+        # A primary key lookup already finds the row directly
+        next if where_columns.include?("id")
+
         # Track composite patterns (WHERE + ORDER BY or multi-column WHERE)
         combined = (where_columns + order_columns).uniq
         if combined.length >= 2
           composite_candidates[combined.sort] += 1
+          # Filter columns must come before sort columns in the index
+          column_order[combined.sort] ||= combined
         end
       end
 
@@ -385,7 +430,8 @@ module RailsDbInspector
         .select { |_cols, count| count >= 2 }
         .sort_by { |_cols, count| -count }
         .first(5)
-        .each do |cols, count|
+        .each do |key, count|
+          cols = column_order.fetch(key)
           next if existing_composites.any? { |ec| (cols - ec).empty? }
           next if cols.any? { |c| c.include?("*") || c.include?("(") } # skip bad parses
 
@@ -415,11 +461,11 @@ module RailsDbInspector
       parts = sql.split(/\bWHERE\b/i, 2)
       return columns if parts.length < 2
 
-      where_section = parts.last.to_s
+      where_section = parts.last.to_s.gsub(/'(?:[^']|'')*'/, "?")
       where_section = where_section.split(/\b(?:ORDER|GROUP|HAVING|LIMIT|UNION)\b/i, 2).first.to_s
 
       # table.column or "table"."column" patterns
-      where_section.scan(/(?:#{Regexp.escape(table)}|"#{Regexp.escape(table)}")\.(?:"?(\w+)"?)/i) do |match|
+      where_section.scan(/(?<!\w)["`]?#{Regexp.escape(table)}["`]?\.["`]?(\w+)/i) do |match|
         columns << match[0]
       end
 
@@ -447,7 +493,7 @@ module RailsDbInspector
       order_section = parts.last.to_s
       order_section = order_section.split(/\b(?:LIMIT|OFFSET|UNION|HAVING)\b/i, 2).first.to_s
 
-      order_section.scan(/(?:#{Regexp.escape(table)}|"#{Regexp.escape(table)}")\.(?:"?(\w+)"?)/i) do |match|
+      order_section.scan(/(?<!\w)["`]?#{Regexp.escape(table)}["`]?\.["`]?(\w+)/i) do |match|
         columns << match[0]
       end
 
@@ -480,9 +526,10 @@ module RailsDbInspector
       col_names = columns.map { |c| c[:name] }
       id_cols = col_names.select { |n| n.end_with?("_id") }
 
-      # Join tables typically have 2+ FK columns and few other columns
+      # Join tables hold nothing but the ids they connect. Anything more is a
+      # record of its own: a customer can order twice from the same shop.
       non_meta = col_names - %w[id created_at updated_at] - id_cols
-      id_cols.length >= 2 && non_meta.length <= 2
+      id_cols.length >= 2 && non_meta.empty?
     end
 
     # Strategy 4: STI (Single Table Inheritance) — index on `type` column
@@ -514,11 +561,19 @@ module RailsDbInspector
       unique_validators.each do |validator|
         attrs = validator.attributes.map(&:to_s)
         scope = Array(validator.options[:scope]).map(&:to_s)
-        cols = (scope + attrs).uniq
+        # Associations may be named instead of their columns
+        cols = (scope + attrs).uniq.map { |name| model.reflect_on_association(name)&.foreign_key&.to_s || name }
 
-        # Check if a unique index already covers these columns
+        # A conditional validation does not promise uniqueness for the whole table
+        next if %i[conditions if unless on].any? { |option| validator.options.key?(option) }
+
+        # Needs an index on lower(column), see Checks::CaseInsensitiveUniqueness
+        next if validator.options[:case_sensitive] == false && !mysql?
+
+        # A unique index guarantees these values are unique only when it covers
+        # no other columns. (a, b, c) unique still allows duplicate (a, b).
         has_unique_index = indexes.any? do |idx|
-          idx[:unique] && (cols - idx[:columns].map(&:to_s)).empty?
+          idx[:unique] && idx[:where].nil? && (idx[:columns].map { |column| base_column(column) } - cols).empty?
         end
         next if has_unique_index
 
@@ -551,6 +606,11 @@ module RailsDbInspector
       []
     end
 
+    # Reduces a simple expression such as lower((email)::text) to its column
+    def base_column(expression)
+      expression.to_s[/\A\(*(?:lower|upper)\(+["`]?(\w+)/i, 1] || expression.to_s
+    end
+
     # Strategy 6: Covering indexes (WHERE col + ORDER BY col)
     def suggest_covering_indexes(table, indexes)
       queries = RailsDbInspector::QueryStore.instance.all
@@ -570,6 +630,7 @@ module RailsDbInspector
         order_cols = extract_order_columns(sql, table)
 
         next if where_cols.empty? || order_cols.empty?
+        next if where_cols.include?("id")
 
         # Covering index: WHERE columns first, then ORDER BY columns
         covering = (where_cols + order_cols).uniq
@@ -604,6 +665,8 @@ module RailsDbInspector
 
     # Strategy 7: Partial indexes for boolean columns with skewed data
     def suggest_partial_indexes_for_booleans(table, columns, indexes)
+      return [] if mysql?
+
       bool_columns = columns.select { |c| c[:type].to_s.match?(/bool/i) }
       return [] if bool_columns.empty?
 
@@ -657,12 +720,16 @@ module RailsDbInspector
         next if cols.empty?
         next if idx[:unique] # unique indexes serve a different purpose
 
-        # Check if another index has this one as a prefix
+        # Check if another index has this one as a prefix, or is an exact copy
         indexes.each do |other|
           next if other[:name] == idx[:name]
+          # Partial indexes and different index types serve different queries
+          next unless other[:where] == idx[:where] && other[:using] == idx[:using]
 
           other_cols = other[:columns].map(&:to_s)
-          next if other_cols.length <= cols.length
+          next if other_cols.length < cols.length
+          # Of two identical indexes, report one so that the other is kept
+          next if other_cols.length == cols.length && !other[:unique] && other[:name] > idx[:name]
 
           # idx is redundant if its columns are a prefix of other's columns
           if other_cols.first(cols.length) == cols
@@ -671,10 +738,10 @@ module RailsDbInspector
               reason: :redundant,
               redundant_index: idx[:name],
               covered_by: other[:name],
-              message: "Index '#{idx[:name]}' (#{cols.join(', ')}) is redundant — " \
-                       "it's a prefix of '#{other[:name]}' (#{other_cols.join(', ')}). " \
+              message: "Index '#{idx[:name]}' (#{cols.join(', ')}) is redundant. " \
+                       "It #{other_cols == cols ? 'duplicates' : 'is a prefix of'} '#{other[:name]}' (#{other_cols.join(', ')}). " \
                        "Consider removing it to improve write performance.",
-              sql: "DROP INDEX #{idx[:name]};",
+              sql: "DROP INDEX #{idx[:name]}#{" ON #{table}" if mysql?};",
               migration: "remove_index :#{table}, name: :#{idx[:name]}"
             }
             break # Only report once per redundant index
@@ -689,6 +756,8 @@ module RailsDbInspector
     SOFT_DELETE_COLUMNS = %w[deleted_at discarded_at archived_at].freeze
 
     def suggest_soft_delete_partial_index(table, columns, indexes)
+      return [] if mysql?
+
       col_names = columns.map { |c| c[:name] }
       soft_delete_col = SOFT_DELETE_COLUMNS.find { |sd| col_names.include?(sd) }
       return [] unless soft_delete_col
@@ -823,28 +892,9 @@ module RailsDbInspector
 
     def eager_load_models!
       return if @models_loaded
+
       @models_loaded = true
-
-      # Use Zeitwerk autoloader to load all models
-      model_paths = Rails.application.config.paths["app/models"].to_a
-      model_paths.each do |dir|
-        Dir.glob("#{dir}/**/*.rb").sort.each do |file|
-          begin
-            require file
-          rescue StandardError, LoadError
-            # Skip models that fail to load
-          end
-        end
-      end
-
-      # Fallback: eager load the whole app if no descendants found
-      if ActiveRecord::Base.descendants.reject { |k| k.abstract_class? rescue true }.empty?
-        begin
-          Rails.application.eager_load!
-        rescue StandardError
-          # ignore
-        end
-      end
+      ModelLoader.load!
     end
   end
 end

@@ -11,6 +11,11 @@ module RailsDbInspector
       RailsDbInspector::SqlSubscriber.install!
     end
 
+    initializer "rails_db_inspector.request_scope" do |app|
+      next unless RailsDbInspector.configuration.enabled
+      RailsDbInspector::RequestScope.install!(app.executor)
+    end
+
     initializer "rails_db_inspector.dev_widget" do |app|
       next unless RailsDbInspector.configuration.enabled
       next unless RailsDbInspector.configuration.show_widget

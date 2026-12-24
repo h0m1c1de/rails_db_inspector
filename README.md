@@ -18,6 +18,8 @@ Supports **PostgreSQL**, **MySQL**, and **SQLite**.
 - **Real-time SQL Query Capture** — every query your app executes is logged with SQL text, duration, bind parameters, and timestamps
 - **N+1 Query Detection** — automatically identifies repeated query patterns and highlights the worst offenders
 - **Query Grouping** — queries are grouped by controller action using Rails marginal annotations
+- **Issue Detection** — 37 checks across your models, schema, indexes, captured queries, and database health, each with a suggested fix. See [Issues](#issues)
+- **CI Audit** — `rails_db_inspector:audit` runs the same checks from the command line and can fail the build
 - **EXPLAIN Plans** — run `EXPLAIN` on any captured query to see the execution plan (PostgreSQL JSON format, MySQL tabular, SQLite QUERY PLAN)
 - **EXPLAIN ANALYZE** — optionally run `EXPLAIN ANALYZE` to get real execution statistics, buffer usage, and timing (opt-in, SELECT only)
 - **Plan Analysis** — rich visual rendering of PostgreSQL plans including cost breakdown, row estimate accuracy, index usage analysis, performance hotspots, buffer statistics, and actionable recommendations
@@ -94,6 +96,27 @@ RailsDbInspector.configure do |config|
   # The widget provides quick links to the query monitor and schema viewer.
   # Default: true
   config.show_widget = true
+
+  # Record which line of your app triggered each query.
+  # Default: true
+  config.capture_source = true
+
+  # Queries at or above this duration are reported as issues.
+  # Default: 100
+  config.slow_query_threshold_ms = 100
+
+  # Queries returning at least this many rows are reported as issues.
+  # Default: 1000
+  config.large_result_threshold = 1_000
+
+  # Tables the issue checks should skip. Strings or regular expressions.
+  # Default: []
+  config.ignored_tables = [ "legacy_imports", /\Atmp_/ ]
+
+  # Issues you have decided to accept: a check name, an exact key, or a
+  # regular expression. Every issue shows its key.
+  # Default: []
+  config.ignored_issues = [ "missing_timestamps", "missing_foreign_key:events.user_id" ]
 end
 ```
 
@@ -106,6 +129,11 @@ end
 | `allow_explain_analyze` | Boolean | `false`  | Permit EXPLAIN ANALYZE (executes the query — SELECT only)                   |
 | `allow_console_writes`  | Boolean | `false`  | Allow write queries (`INSERT`, `UPDATE`, `DELETE`) in the SQL Console       |
 | `show_widget`           | Boolean | `true`   | Inject floating widget into HTML pages in development                       |
+| `capture_source`        | Boolean | `true`   | Record the application line that triggered each query                       |
+| `slow_query_threshold_ms` | Integer | `100`  | Duration at which a query is reported as slow                               |
+| `large_result_threshold` | Integer | `1000`  | Row count at which a result is reported as large                            |
+| `ignored_tables`        | Array   | `[]`     | Tables the issue checks skip (strings or regular expressions)               |
+| `ignored_issues`        | Array   | `[]`     | Accepted issues, by check name, exact key, or regular expression            |
 
 ---
 
@@ -136,7 +164,7 @@ The root page shows all captured SQL queries in reverse-chronological order.
   ]
   ```
 
-- **N+1 Detection** — the dashboard flags queries that appear 3+ times with the same normalized SQL pattern, showing the count, total duration, and table name
+- **N+1 Detection** — the dashboard flags queries that run 3+ times with the same normalized SQL pattern within a single request or job, showing the count, total duration, table, and the line of your app that ran them
 - **Query Type Badges** — each query is tagged with its operation (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CTE`) and complexity hints (`JOIN`, `SUBQUERY`, `AGGREGATE`, `ORDER BY`, `WINDOW`)
 - **Clear Queries** — use the "Clear" button to reset the in-memory query store
 
@@ -158,6 +186,47 @@ For PostgreSQL, the plan is rendered with:
 - Actionable recommendations (e.g., "Create index on `orders.status`")
 
 > **⚠️ Safety:** EXPLAIN ANALYZE actually executes the query. Only `SELECT` statements are allowed — `INSERT`, `UPDATE`, and `DELETE` queries are blocked even when analyze is enabled.
+
+### Issues
+
+The **Issues** page checks every database your models connect to and lists what it finds, worst first. Each issue explains the consequence and, where possible, gives a migration or model change you can copy.
+
+| Area | What it finds |
+|------|---------------|
+| **Integrity** | Missing foreign keys, orphaned records, foreign key type mismatches, broken associations, models without a table, required attributes that allow NULL, booleans that allow NULL, presence validations that reject `false`, `has_one` without a unique index, `dependent` options that fail or are missing, length validations looser than the column, unsafe counter caches, constraints never validated (PostgreSQL) |
+| **Schema** | Missing primary keys, integer primary keys and how full they are (PostgreSQL, MySQL), money stored as floating point, missing timestamps, `json` instead of `jsonb` (PostgreSQL) |
+| **Indexes** | References without a usable index, uniqueness validations without a unique index, case insensitive uniqueness without a `lower()` index, polymorphic, STI, join table, and query driven suggestions, redundant and duplicate indexes, invalid and unused indexes (PostgreSQL) |
+| **Queries** | N+1 queries with their source line, slow queries, very large results, leading wildcard searches, deep `OFFSET` pagination, random ordering, `UPDATE` and `DELETE` without `WHERE`, repeated single row writes, functions that defeat an index |
+| **Health** | Sequences running out, dead rows, tables usually read in full (PostgreSQL), MyISAM tables and 3 byte `utf8` (MySQL), foreign key enforcement and journal mode (SQLite) |
+
+Query checks read the queries captured so far, so use your app first. The orphaned record check reads at most 10,000 rows per association. The schema page and the index checks count rows, which can be slow on very large tables.
+
+#### Command line and CI
+
+```bash
+bin/rails rails_db_inspector:audit                    # readable report
+bin/rails rails_db_inspector:audit FORMAT=json        # machine readable
+bin/rails rails_db_inspector:audit FAIL_ON=critical   # exit 1 on critical issues
+```
+
+`FAIL_ON` accepts `critical`, `warning`, or `info`, and includes everything worse. The gem has to be in the group your CI runs in, usually `:test`. To adopt it in an existing app, list the current issues in `ignored_issues` and fail on new ones.
+
+#### Adding your own check
+
+A subclass of `RailsDbInspector::Checks::Base` registers itself:
+
+```ruby
+# config/initializers/rails_db_inspector.rb
+class TableNamePrefix < RailsDbInspector::Checks::Base
+  category :schema
+
+  def call
+    tables.grep_v(/\Aapp_/).map do |table|
+      issue(severity: :info, table: table, title: "#{table} is missing the app_ prefix", detail: "Our convention.")
+    end
+  end
+end
+```
 
 ### Schema Visualization
 
@@ -188,7 +257,7 @@ Navigate to the **Console** page for an interactive SQL editor:
 
 #### Safety
 
-The console is **read-only by default** — only `SELECT`, `EXPLAIN`, `ANALYZE`, `PRAGMA`, `SHOW`, `DESCRIBE`, and `WITH` statements are permitted. Enable write access with:
+The console is **read-only by default**. The database enforces this: statements run in a read only transaction on PostgreSQL and MySQL, and with `query_only` on SQLite. Only `SELECT`, `EXPLAIN`, `ANALYZE`, `PRAGMA`, `SHOW`, `DESCRIBE`, and `WITH` statements are permitted. Enable write access with:
 
 ```ruby
 config.allow_console_writes = true
@@ -224,9 +293,10 @@ EXPLAIN uses `FORMAT JSON` for PostgreSQL, standard `EXPLAIN` for MySQL, and `EX
 1. **SQL Subscriber** — uses `ActiveSupport::Notifications.subscribe("sql.active_record")` to capture every query. Schema, transaction, cached, and EXPLAIN queries are automatically filtered out.
 2. **Query Store** — an in-memory singleton (`QueryStore`) stores captured queries with thread-safe access. Oldest queries are evicted when `max_queries` is exceeded.
 3. **Explain** — wraps the captured SQL in an `EXPLAIN` statement appropriate for the database adapter and parses the result.
-4. **Schema Inspector** — introspects `ActiveRecord::Base.connection` for tables, columns, indexes, foreign keys, primary keys, row counts, associations, polymorphic columns, and missing indexes.
-5. **SQL Console** — runs user-provided SQL through `ActiveRecord::Base.connection.exec_query` with statement-level allow/deny lists to enforce read-only safety.
-6. **Dev Widget Middleware** — a Rack middleware that injects a small HTML snippet before `</body>` on HTML responses in development.
+4. **Audit** — runs each class in `RailsDbInspector::Checks` against each database. A check that raises is reported on the page instead of hiding the rest.
+5. **Schema Inspector** — introspects `ActiveRecord::Base.connection` for tables, columns, indexes, foreign keys, primary keys, row counts, associations, polymorphic columns, and missing indexes.
+6. **SQL Console** — runs user-provided SQL with statement-level allow/deny lists, inside a read only transaction unless writes are enabled.
+7. **Dev Widget Middleware** — a Rack middleware that injects a small HTML snippet before `</body>` on HTML responses in development.
 
 ---
 
@@ -252,6 +322,16 @@ bin/rubocop
 The test suite uses RSpec with SimpleCov for coverage:
 
 ```bash
+bundle exec rspec
+```
+
+SQLite examples always run. To include PostgreSQL and MySQL, point the suite at **empty** databases, because it drops every table in them:
+
+```bash
+bundle config set --local with databases
+bundle install
+RDI_POSTGRES_URL=postgresql://postgres@127.0.0.1/rdi_test \
+RDI_MYSQL_URL=trilogy://root@127.0.0.1/rdi_test \
 bundle exec rspec
 ```
 

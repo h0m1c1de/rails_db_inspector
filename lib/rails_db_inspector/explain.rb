@@ -6,14 +6,12 @@ module RailsDbInspector
     class DangerousQuery < StandardError; end
 
     def self.for_connection(connection)
-      adapter = connection.adapter_name.to_s.downcase
-
-      case adapter
-      when /postgres/
+      case RailsDbInspector::DatabaseAdapter.family(connection)
+      when :postgres
         RailsDbInspector::Explain::Postgres.new(connection)
-      when /mysql/
+      when :mysql
         RailsDbInspector::Explain::MySql.new(connection)
-      when /sqlite/
+      when :sqlite
         RailsDbInspector::Explain::Sqlite.new(connection)
       else
         raise UnsupportedAdapter, "Unsupported adapter: #{connection.adapter_name}"

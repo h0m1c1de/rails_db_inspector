@@ -13,6 +13,8 @@ RailsDbInspector::Engine.routes.draw do
     end
   end
 
+  get "issues", to: "issues#index", as: :issues
+
   get "schema", to: "schema#index", as: :schema_index
   post "schema/analyze_table", to: "schema#analyze_table", as: :analyze_table
 
