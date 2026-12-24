@@ -18,10 +18,26 @@ module RailsDbInspector
         expect(issues).to contain_exactly(have_attributes(key: "unindexed_reference:posts.user_id", severity: :warning))
       end
 
-      it "is less sure about columns no association uses" do
-        create_table(:users) { |t| t.string :stripe_id }
+      it "is less sure about columns no association uses, and ignores identifiers from elsewhere" do
+        create_table(:agent_bots)
+        create_table(:chats) do |t|
+          t.string :stripe_id
+          t.integer :display_id
+          t.bigint :assignee_agent_bot_id
+        end
 
-        expect(issues).to contain_exactly(have_attributes(severity: :info))
+        expect(issues).to contain_exactly(
+          have_attributes(key: "unindexed_reference:chats.assignee_agent_bot_id", severity: :info)
+        )
+      end
+
+      it "accepts the leading column of a composite primary key" do
+        create_table(:posts)
+        create_table(:post_stats, primary_key: %i[post_id day]) { |t| t.bigint :post_id; t.date :day }
+        model("Post")
+        model("PostStat") { belongs_to :post }
+
+        expect(issues).to be_empty
       end
 
       it "accepts a polymorphic index" do
@@ -35,7 +51,25 @@ module RailsDbInspector
       it "does not count a partial index" do
         create_table(:posts) { |t| t.bigint :user_id; t.index :user_id, where: "user_id > 10" }
 
+        expect(issues).to be_empty
+
+        create_table(:users)
         expect(issues.first.fix).to include("disable_ddl_transaction!", "algorithm: :concurrently")
+      end
+
+      it "counts one that only leaves out NULL, which no lookup by id needs" do
+        create_table(:users)
+        create_table(:posts) { |t| t.bigint :user_id; t.index :user_id, where: "user_id IS NOT NULL" }
+
+        expect(issues).to be_empty
+      end
+
+      it "does not count a GIN index" do
+        connection.enable_extension("btree_gin")
+        create_table(:users)
+        create_table(:posts) { |t| t.bigint :user_id; t.index :user_id, using: :gin }
+
+        expect(keys).to eq [ "unindexed_reference:posts.user_id" ]
       end
     end
   end
@@ -54,6 +88,33 @@ module RailsDbInspector
         expect(keys).to contain_exactly("index_suggestion:posts.user_id:b_user", "index_suggestion:posts.slug:slug_only")
       end
 
+      it "reports an index that repeats the start of the primary key" do
+        create_table(:post_stats, primary_key: %i[post_id day]) { |t| t.bigint :post_id; t.date :day }
+        connection.add_index :post_stats, :post_id, name: "by_post"
+
+        expect(keys).to eq [ "index_suggestion:post_stats.post_id:by_post" ]
+      end
+
+      it "does not guess which columns of a three way join are unique, or repeat its primary key" do
+        create_table(:seats) { |t| t.references :user; t.references :room; t.references :account }
+        create_table(:tags_posts, primary_key: %i[tag_id post_id]) { |t| t.bigint :tag_id; t.bigint :post_id }
+
+        expect(issues).to be_empty
+      end
+
+      it "wants a type index only for single table inheritance" do
+        create_table(:previews) { |t| t.integer :type }
+        create_table(:imports) { |t| t.string :type }
+        create_table(:vehicles) { |t| t.string :type }
+        model("Preview") { self.inheritance_column = nil }
+        model("Import") { self.inheritance_column = nil }
+        model("Car", parent: model("Vehicle"))
+        allow(ActiveRecord::Base).to receive(:descendants).and_return(models)
+        allow(ModelLoader).to receive(:load!)
+
+        expect(keys).to eq [ "index_suggestion:vehicles.type:sti" ]
+      end
+
       it "only treats a table as a join table when it holds nothing else" do
         create_table(:orders) { |t| t.references :shop; t.references :customer; t.string :status }
         create_table(:taggings) { |t| t.references :post; t.references :tag }
@@ -63,8 +124,7 @@ module RailsDbInspector
 
       it "survives expression indexes next to a polymorphic pair" do
         create_table(:comments) { |t| t.string :subject_type; t.bigint :subject_id; t.string :email }
-        expression = family == :mysql ? "((lower(email)))" : "(lower(email))"
-        connection.execute("CREATE INDEX lower_email ON comments #{expression}")
+        create_expression_index(:comments, "lower(email)")
 
         expect(keys).to include("index_suggestion:comments.subject_type.subject_id:polymorphic")
       end
@@ -90,7 +150,36 @@ module RailsDbInspector
       end
     end
 
+    on_databases(:postgres) do
+      it "keeps indexes that differ in sort order or operator class" do
+        create_table(:posts) { |t| t.bigint :user_id; t.string :slug; t.datetime :sent_at }
+        connection.add_index :posts, %i[user_id sent_at], name: "oldest"
+        connection.add_index :posts, %i[user_id sent_at], order: { sent_at: :desc }, name: "newest"
+        connection.add_index :posts, :slug, name: "slug_equal"
+        connection.add_index :posts, :slug, opclass: :text_pattern_ops, name: "slug_like"
+
+        expect(issues).to be_empty
+      end
+
+      it "calls a single column index redundant whatever its sort order" do
+        create_table(:posts) { |t| t.bigint :user_id; t.datetime :sent_at }
+        connection.add_index :posts, :user_id, name: "by_user"
+        connection.add_index :posts, %i[user_id sent_at], order: { user_id: :desc }, name: "by_user_and_time"
+
+        expect(keys).to eq [ "index_suggestion:posts.user_id:by_user" ]
+      end
+    end
+
     on_databases(:sqlite, :postgres) do
+      it "accepts a unique index that only leaves out NULL" do
+        create_table(:users) { |t| t.string :email; t.index :email, unique: true, where: "email IS NOT NULL" }
+        model("User") { validates :email, uniqueness: true }
+        allow(ActiveRecord::Base).to receive(:descendants).and_return(models)
+        allow(ModelLoader).to receive(:load!)
+
+        expect(issues).to be_empty
+      end
+
       it "does not call a full index redundant because of a partial one" do
         create_table(:posts) { |t| t.bigint :user_id; t.string :slug; t.datetime :gone_at }
         connection.add_index :posts, :user_id
@@ -112,6 +201,97 @@ module RailsDbInspector
 
         connection.instance_eval(found.first.fix)
         expect(issues).to be_empty
+      end
+
+      it "keeps the scope of the validation, so that its fix does not reject valid rows" do
+        create_table(:pages) { |t| t.bigint :wiki_id; t.string :title }
+        model("Page") { validates :title, uniqueness: { scope: :wiki_id, case_sensitive: false } }
+        connection.execute("INSERT INTO pages (wiki_id, title) VALUES (1, 'Home'), (2, 'home')")
+
+        connection.instance_eval(issues.first.fix)
+        expect(issues).to be_empty
+      end
+
+      it "only promises speed when the validation is conditional" do
+        create_table(:users) { |t| t.string :email; t.string :nick }
+        model("User") do
+          validates :email, uniqueness: { case_sensitive: false }, if: -> { nick.present? }
+          validates :nick, uniqueness: { case_sensitive: false }, if: :will_save_change_to_nick?
+        end
+
+        expect(issues.to_h { |issue| [ issue.columns.first, issue.fix.include?("unique: true") ] })
+          .to eq("email" => false, "nick" => true)
+      end
+
+      it "says so when a lower() index exists but is not unique" do
+        create_table(:users) { |t| t.string :email }
+        create_expression_index(:users, "lower(email)", name: "lower_email")
+        model("User") { validates :email, uniqueness: { case_sensitive: false } }
+
+        expect(issues).to contain_exactly(have_attributes(title: /\Alower_email is not unique/))
+      end
+    end
+  end
+
+  RSpec.describe Checks::NullableUniqueIndex do
+    on_databases do
+      let(:emoji) { model("Emoji") { validates :code, uniqueness: { scope: :domain } } }
+
+      def create_emojis(**options)
+        create_table(:emojis) do |t|
+          t.string :code, limit: 50
+          t.string :domain, limit: 50, **options
+          t.index %i[code domain], unique: true
+        end
+        emoji
+      end
+
+      it "reports a unique index that NULL slips past" do
+        create_emojis
+        2.times { connection.execute("INSERT INTO emojis (code) VALUES ('smile')") }
+
+        expect(issues).to contain_exactly(have_attributes(key: "nullable_unique_index:emojis.domain.code:domain", severity: :warning))
+      end
+
+      it "accepts NOT NULL columns, and leaves required ones to missing_not_null" do
+        create_emojis(null: false)
+        expect(issues).to be_empty
+
+        connection.change_column_null(:emojis, :domain, true)
+        connection.schema_cache.clear!
+        emoji.validates(:domain, presence: true)
+        expect(issues).to be_empty
+      end
+    end
+
+    on_databases(:sqlite, :postgres) do
+      it "has a fix that closes the gap" do
+        create_table(:emojis) { |t| t.string :code; t.string :domain; t.index %i[code domain], unique: true }
+        model("Emoji") { validates :code, uniqueness: { scope: :domain } }
+
+        connection.instance_eval(issues.first.fix.sub("disable_ddl_transaction!\n", ""))
+
+        expect(issues).to be_empty
+        connection.execute("INSERT INTO emojis (code) VALUES ('smile')")
+        expect { connection.execute("INSERT INTO emojis (code) VALUES ('smile')") }.to raise_error(ActiveRecord::RecordNotUnique)
+      end
+    end
+  end
+
+  RSpec.describe Checks::OverlappingUniqueIndex do
+    on_databases do
+      it "reports a unique index that a narrower one makes pointless" do
+        create_table(:settings) do |t|
+          t.string :name, null: false, limit: 50
+          t.string :nick, limit: 50
+          t.integer :account_id
+          t.index :name, unique: true
+          t.index %i[name account_id], unique: true, name: "wide"
+          t.index :nick, unique: true
+          t.index %i[nick account_id], unique: true, name: "covers_null"
+        end
+
+        expect(keys).to eq [ "overlapping_unique_index:settings:wide" ]
       end
     end
   end

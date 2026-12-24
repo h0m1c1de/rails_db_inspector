@@ -4,27 +4,16 @@ module RailsDbInspector
   module Checks
     # Looks at actual data for associations the database does not protect.
     class OrphanedRecords < Base
+      include DataSample
+
       category :integrity
 
-      # Keeps the check cheap on large tables.
-      SAMPLE_SIZE = 10_000
-
       def call
-        context.belongs_to_associations.filter_map do |association|
-          next if context.foreign_key_on(association.table, association.column)
-          next unless comparable?(association)
+        context.belongs_to_associations.flat_map do |association|
+          next [] if context.foreign_key_on(association.table, association.column)
+          next [] unless comparable?(association)
 
-          count = orphan_count(association)
-          next if count.zero?
-
-          issue(
-            severity: :critical, table: association.table, columns: [ association.column ],
-            title: "#{count.to_fs(:delimited)} orphaned #{"row".pluralize(count)} in #{association.table}.#{association.column}",
-            detail: "The #{association.target_table} row they point at does not exist. This looked at the first " \
-                    "#{SAMPLE_SIZE.to_fs(:delimited)} rows at most. Clean these up before adding a foreign key, or the migration will fail.",
-            fix: "#{association.model.name}.where.missing(:#{association.reflection.name})" \
-                 ".where.not(#{association.column}: nil)"
-          )
+          [ orphan_issue(association), zero_issue(association) ].compact
         end
       end
 
@@ -36,19 +25,43 @@ module RailsDbInspector
         target && target.type == context.column(association.table, association.column).type
       end
 
-      def orphan_count(association)
-        child = quote_column(association.column)
-        parent = quote_column(association.target_column)
+      def orphan_issue(association)
+        count = count(association, (" <> 0" if integer?(association)))
+        return if count.zero?
 
-        connection.select_value(<<~SQL, "RailsDbInspector").to_i
-          SELECT COUNT(*)
-          FROM (
-            SELECT #{child} AS parent_key FROM #{quote_table(association.table)}
-            WHERE #{child} IS NOT NULL LIMIT #{SAMPLE_SIZE}
-          ) children
-          LEFT JOIN #{quote_table(association.target_table)} parents ON parents.#{parent} = children.parent_key
-          WHERE parents.#{parent} IS NULL
-        SQL
+        issue(
+          severity: :critical, table: association.table, columns: [ association.column ],
+          title: "#{count.to_fs(:delimited)} orphaned #{"row".pluralize(count)} in #{association.table}.#{association.column}",
+          detail: "The #{association.target_table} row they point at does not exist. #{sample_note} Clean these up " \
+                  "before adding a foreign key, or the migration will fail.",
+          fix: "#{association.model.name}.where.missing(:#{association.reflection.name})" \
+               ".where.not(#{association.column}: nil)"
+        )
+      end
+
+      # Older applications write 0 where they mean "none".
+      def zero_issue(association)
+        return unless integer?(association)
+
+        count = count(association, " = 0")
+        return if count.zero?
+
+        name = association.column
+        issue(
+          severity: :warning, table: association.table, columns: [ name ], subject: "zero",
+          title: "#{count.to_fs(:delimited)} #{"row".pluralize(count)} in #{association.table} store 0 in #{name} instead of NULL",
+          detail: "No #{association.target_table} row has that key, so a foreign key cannot be added while they exist. #{sample_note}",
+          fix: "#{association.model.name}.where(#{name}: 0).update_all(#{name}: nil)"
+        )
+      end
+
+      def integer?(association)
+        context.column(association.table, association.column).type == :integer
+      end
+
+      def count(association, condition)
+        where = "#{quote_column(association.column)}#{condition}" if condition
+        count_orphans(association.table, association.column, association.target_table, association.target_column, where: where)
       end
     end
   end

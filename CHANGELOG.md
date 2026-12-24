@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+This round came from running the gem against Mastodon, Chatwoot, Redmine, and Lobsters.
+
+### Added
+
+- Eight checks, for a total of 45: polymorphic records whose parent is gone or whose type is not a model, STI types that no longer exist, enum values that are not defined, rows that already break a uniqueness validation, counter caches that have drifted, unique indexes that let duplicates through when a column is NULL, foreign keys that set a NOT NULL column to NULL, and unique indexes that enforce nothing new
+- The Issues page folds long runs of similar issues
+- Models in engines, packs, and other autoloaded `models` directories are checked in development too
+
+### Fixed
+
+- Applications could not boot with eager loading on, which is the default in production and in test when `CI` is set. This broke the documented CI setup
+- Opening the Issues or Schema page in development could leave models with files in a namespace, such as `post.rb` next to `post/draft.rb`, broken until the server restarted
+- `EXPLAIN ANALYZE` failed on MariaDB
+- The suggested index for a case insensitive uniqueness validation ignored its scope, so it could reject valid rows
+- Indexes with `WHERE column IS NOT NULL` were treated as if they could not serve lookups or guarantee uniqueness
+- Indexes that differ only in sort order, operator class, or prefix length were called duplicates
+- Composite primary keys were not counted as indexes
+- Missing foreign keys and orphans were reported for columns that a polymorphic association also uses
+- Inherited associations were reported once per STI subclass, and rules of a subclass could be applied to the whole table
+- Models that Rails or a gem ships were reported as missing their table
+- A type index was suggested for `type` columns that are not used for inheritance
+- Identifiers from elsewhere, such as `stripe_id`, were reported as references without an index
+
+### Changed
+
+- An integer foreign key pointing at a bigint is critical only once the keys are half way to the limit. The reverse is no longer reported, except on MySQL as information
+- Integer primary keys below 10% use, and booleans that allow NULL, are now information instead of warnings
+- Rows that store 0 to mean "none" are reported as such instead of as orphans
+
 ## [0.7.1] - 2026-12-24
 
 ### Fixed

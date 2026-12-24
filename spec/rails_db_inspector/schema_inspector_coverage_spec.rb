@@ -12,12 +12,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
 
   describe "#find_model_for_table" do
     before do
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
     end
 
     it "returns nil when a model raises on table_name" do
@@ -49,69 +44,10 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
   end
 
   describe "#eager_load_models!" do
-    it "loads model files from Rails model paths" do
-      dir = Dir.mktmpdir
-      model_file = File.join(dir, "dummy_model.rb")
-      File.write(model_file, "# dummy model file")
+    it "loads the models once" do
+      expect(RailsDbInspector::ModelLoader).to receive(:load!).once
 
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [ dir ] }),
-          eager_load!: nil
-        )
-      ))
-      allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-
-      # Should not raise
-      inspector.send(:eager_load_models!)
-    ensure
-      FileUtils.rm_rf(dir) if dir
-    end
-
-    it "handles model files that fail to load" do
-      dir = Dir.mktmpdir
-      model_file = File.join(dir, "broken_model.rb")
-      File.write(model_file, "raise 'intentional error'")
-
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [ dir ] }),
-          eager_load!: nil
-        )
-      ))
-      allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-
-      # Should not raise even though model file raises
-      expect { inspector.send(:eager_load_models!) }.not_to raise_error
-    ensure
-      FileUtils.rm_rf(dir) if dir
-    end
-
-    it "uses eager_load! fallback when no descendants found" do
-      rails_app = double(
-        config: double(paths: { "app/models" => [] }),
-        eager_load!: nil
-      )
-      stub_const("Rails", double(application: rails_app))
-      allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-
-      expect(rails_app).to receive(:eager_load!)
-      inspector.send(:eager_load_models!)
-    end
-
-    it "only runs once (memoized)" do
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
-      allow(ActiveRecord::Base).to receive(:descendants).and_return([])
-
-      inspector.send(:eager_load_models!)
-      # Second call should be no-op
-      expect(Rails.application).not_to receive(:eager_load!)
-      inspector.send(:eager_load_models!)
+      2.times { inspector.send(:eager_load_models!) }
     end
   end
 
@@ -129,12 +65,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
 
   describe "#introspect_associations error handling" do
     before do
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
     end
 
     it "handles associations where klass.table_name raises" do
@@ -234,17 +165,10 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
       expect(result).to be_empty
     end
 
-    it "suggests for 3 FK column combinations" do
-      columns = [
-        { name: "id", type: "integer" },
-        { name: "post_id", type: "integer" },
-        { name: "tag_id", type: "integer" },
-        { name: "user_id", type: "integer" }
-      ]
-      result = inspector.send(:suggest_join_table_composite_indexes, "post_tag_users", columns, [], [])
-      # 3 FK cols => C(3,2)=3 pairs, each with regular+unique = 6 suggestions
-      regular = result.select { |s| s[:reason] == :join_table }
-      expect(regular.length).to eq 3
+    it "does not guess which pair is unique among three ids" do
+      columns = %w[id post_id tag_id user_id].map { |name| { name: name, type: "integer" } }
+
+      expect(inspector.send(:suggest_join_table_composite_indexes, "post_tag_users", columns, [], [])).to be_empty
     end
   end
 
@@ -515,7 +439,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
     it "picks false as minority value when false_count < true_count" do
       allow(connection).to receive(:quote_table_name).and_return('"users"')
       allow(connection).to receive(:quote_column_name).and_return('"active"')
-      allow(connection).to receive(:select_value).and_return(200, 180, 20)
+      allow(connection).to receive(:select_value).and_return(2000, 1800, 200)
 
       columns = [
         { name: "id", type: "integer" },
@@ -732,12 +656,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
   describe "#detect_index_suggestions deduplication" do
     before do
       RailsDbInspector::QueryStore.instance.clear!
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
       allow(ActiveRecord::Base).to receive(:descendants).and_return([])
     end
 
@@ -879,12 +798,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
 
   describe "#suggest_uniqueness_indexes — column validation" do
     before do
-      stub_const("Rails", double(
-        application: double(
-          config: double(paths: { "app/models" => [] }),
-          eager_load!: nil
-        )
-      ))
+      allow(RailsDbInspector::ModelLoader).to receive(:load!)
     end
 
     it "skips when validator columns not present in table" do
@@ -912,7 +826,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
     it "skips when boolean data is not skewed (minority >= 30%)" do
       allow(connection).to receive(:quote_table_name) { |t| "\"#{t}\"" }
       allow(connection).to receive(:quote_column_name) { |c| "\"#{c}\"" }
-      allow(connection).to receive(:select_value).and_return(100, 50, 50) # total, true, false
+      allow(connection).to receive(:select_value).and_return(2000, 1000, 1000) # total, true, false
 
       columns = [ { name: "active", type: "boolean" } ]
 
@@ -923,7 +837,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
     it "skips when total is 0" do
       allow(connection).to receive(:quote_table_name) { |t| "\"#{t}\"" }
       allow(connection).to receive(:quote_column_name) { |c| "\"#{c}\"" }
-      allow(connection).to receive(:select_value).and_return(100, 0, 0) # total, true, false
+      allow(connection).to receive(:select_value).and_return(2000, 0, 0) # total, true, false
 
       columns = [ { name: "active", type: "boolean" } ]
 

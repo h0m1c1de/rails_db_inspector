@@ -1,5 +1,3 @@
-require_relative "plan_renderer"
-
 module RailsDbInspector
   module ApplicationHelper
     STYLESHEET = Engine.root.join("app/assets/stylesheets/rails_db_inspector/application.css")

@@ -61,6 +61,15 @@ RSpec.describe RailsDbInspector::Explain::MySql do
         expect(output[:analyze]).to be true
       end
 
+      it "uses MariaDB's own statement there" do
+        allow(connection).to receive(:mariadb?).and_return(true)
+        expect(connection).to receive(:exec_query)
+          .with("ANALYZE SELECT * FROM users", "EXPLAIN", [])
+          .and_return(double("result", columns: [], rows: []))
+
+        explainer.explain("SELECT * FROM users", analyze: true)
+      end
+
       it "calls select_only! for safety" do
         expect(RailsDbInspector::Explain).to receive(:select_only!).with("UPDATE users SET x = 1")
           .and_raise(RailsDbInspector::Explain::DangerousQuery)

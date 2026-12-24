@@ -40,6 +40,8 @@ RSpec.shared_context "with a real database" do
   let(:queries) { [] }
 
   before do
+    # stub_const defines these models from inside a gem
+    allow(RailsDbInspector::ModelLoader).to receive(:application_model?).and_return(true)
     ActiveRecord::Base.establish_connection(DatabaseExamples::URLS.fetch(family))
     drop_all_tables
   end
@@ -58,6 +60,15 @@ RSpec.shared_context "with a real database" do
 
   def create_table(name, **options, &block)
     connection.create_table(name, **options, &block)
+  end
+
+  # MySQL wants a second pair of parentheses, and MariaDB has no such indexes.
+  def create_expression_index(table, expression, name: "on_expression")
+    skip "MariaDB does not support expression indexes" if connection.try(:mariadb?)
+
+    expression = "(#{expression})" if family == :mysql
+    connection.execute("CREATE INDEX #{name} ON #{table} (#{expression})")
+    connection.schema_cache.clear!
   end
 
   def model(name, parent: ActiveRecord::Base, &body)

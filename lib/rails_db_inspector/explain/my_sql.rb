@@ -14,7 +14,7 @@ module RailsDbInspector
         statement =
           if analyze
             RailsDbInspector::Explain.select_only!(clean_sql)
-            "EXPLAIN ANALYZE #{clean_sql}"
+            "#{analyze_keyword} #{clean_sql}"
           else
             "EXPLAIN #{clean_sql}"
           end
@@ -22,6 +22,13 @@ module RailsDbInspector
         result = @connection.exec_query(statement, "EXPLAIN", binds)
 
         { adapter: "mysql", analyze: analyze, columns: result.columns, rows: result.rows }
+      end
+
+      private
+
+      # MariaDB spells it without EXPLAIN, and rejects MySQL's version.
+      def analyze_keyword
+        @connection.try(:mariadb?) ? "ANALYZE" : "EXPLAIN ANALYZE"
       end
     end
   end

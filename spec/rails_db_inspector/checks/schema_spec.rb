@@ -29,7 +29,7 @@ module RailsDbInspector
         create_table(:clicks, id: :integer)
         connection.execute("INSERT INTO clicks (id) VALUES (1500000000)")
 
-        expect(issues.to_h { |issue| [ issue.table, issue.severity ] }).to eq("events" => :warning, "clicks" => :critical)
+        expect(issues.to_h { |issue| [ issue.table, issue.severity ] }).to eq("events" => :info, "clicks" => :critical)
       end
     end
   end

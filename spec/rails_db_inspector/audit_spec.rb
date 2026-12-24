@@ -31,7 +31,7 @@ module RailsDbInspector
       it "collects issues, names the database, and skips Rails' own tables" do
         expect(audit.issues.map(&:key)).to eq [ "floating_point_money:users.balance", "nullable_boolean:users.admin" ]
         expect(audit.issues.map(&:database).uniq).to eq [ ActiveRecord::Base.connection_pool.db_config.name ]
-        expect(audit.counts).to eq(critical: 0, warning: 2, info: 0)
+        expect(audit.counts).to eq(critical: 0, warning: 1, info: 1)
       end
 
       it "records a failing check and keeps going" do
@@ -57,14 +57,15 @@ module RailsDbInspector
 
       it "filters by severity and rejects unknown ones" do
         expect(audit.at_least(:critical)).to be_empty
-        expect(audit.at_least("warning").size).to eq 2
+        expect(audit.at_least("warning").size).to eq 1
+        expect(audit.at_least("info").size).to eq 2
         expect { audit.at_least("loud") }.to raise_error(ArgumentError, /Unknown severity/)
       end
 
       it "serializes to JSON" do
         parsed = JSON.parse(audit.to_json)
 
-        expect(parsed["counts"]).to eq("critical" => 0, "warning" => 2, "info" => 0)
+        expect(parsed["counts"]).to eq("critical" => 0, "warning" => 1, "info" => 1)
         expect(parsed["issues"].first).to include("key" => "floating_point_money:users.balance", "severity" => "warning")
       end
 
@@ -80,7 +81,7 @@ module RailsDbInspector
       it "runs every shipped check on this database without a failure" do
         create_table(:users) { |t| t.string :email; t.timestamps }
         create_table(:posts) { |t| t.references :user, foreign_key: true; t.string :title }
-        connection.execute("CREATE INDEX lower_title ON posts #{family == :mysql ? '((lower(title)))' : '(lower(title))'}")
+        create_expression_index(:posts, "lower(title)")
         allow(ActiveRecord::Base).to receive(:descendants).and_return([ model("User"), model("Post") { belongs_to :user } ])
         shipped = Checks.all.select(&:name)
 

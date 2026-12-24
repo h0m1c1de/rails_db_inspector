@@ -2,6 +2,7 @@
 
 require "spec_helper"
 require_relative "../../app/helpers/rails_db_inspector/application_helper"
+require_relative "../../app/helpers/rails_db_inspector/application_helper/postgres_plan_renderer"
 
 # Reuse or create test host
 class HelperCoverageTestHost

@@ -17,6 +17,7 @@ module RailsDbInspector
       tables.each do |table|
         columns = introspect_columns(table)
         indexes = introspect_indexes(table)
+        keys = indexes + primary_key_index(table)
         polymorphic_columns = detect_polymorphic_columns(columns)
         associations = introspect_associations(table)
 
@@ -27,9 +28,9 @@ module RailsDbInspector
           primary_key: introspect_primary_key(table),
           row_count: safe_row_count(table),
           associations: associations,
-          missing_indexes: detect_missing_indexes(columns, indexes),
+          missing_indexes: detect_missing_indexes(columns, keys),
           polymorphic_columns: polymorphic_columns,
-          index_suggestions: detect_index_suggestions(table, columns, indexes, polymorphic_columns, associations)
+          index_suggestions: detect_index_suggestions(table, columns, keys, polymorphic_columns, associations)
         }
       end
 
@@ -38,12 +39,12 @@ module RailsDbInspector
 
     def index_suggestions(table)
       columns = introspect_columns(table)
-      detect_index_suggestions(table, columns, introspect_indexes(table),
+      detect_index_suggestions(table, columns, introspect_indexes(table) + primary_key_index(table),
                                detect_polymorphic_columns(columns), introspect_associations(table))
     end
 
     def missing_indexes(table)
-      detect_missing_indexes(introspect_columns(table), introspect_indexes(table))
+      detect_missing_indexes(introspect_columns(table), introspect_indexes(table) + primary_key_index(table))
     end
 
     def polymorphic_columns(table)
@@ -128,9 +129,19 @@ module RailsDbInspector
           columns: Array(idx.columns),
           unique: idx.unique,
           where: (idx.where if idx.respond_to?(:where)),
-          using: (idx.using if idx.respond_to?(:using))
+          using: (idx.using if idx.respond_to?(:using)),
+          signature: IndexCoverage.signature(idx)
         }
       end
+    end
+
+    # The primary key is an index too, though Rails does not list it as one.
+    def primary_key_index(table)
+      columns = Array(connection.primary_key(table)).map(&:to_s)
+      return [] if columns.empty?
+
+      [ { name: "the primary key", columns: columns, unique: true, where: nil,
+          using: (:btree unless family == :sqlite), signature: nil } ]
     end
 
     def introspect_foreign_keys(table)
@@ -260,11 +271,14 @@ module RailsDbInspector
     # index supports lookups on that column alone. A polymorphic id is always
     # queried together with its type, so any index covering both counts.
     def detect_missing_indexes(columns, indexes)
-      full_indexes = indexes.reject { |idx| idx[:where] }
-      indexed_columns = full_indexes.map { |idx| idx[:columns].first }.to_set
-      full_indexes.each do |idx|
+      lookups = indexes.select { |idx| IndexCoverage.lookup?(idx[:using]) }
+      indexed_columns = lookups.select { |idx| IndexCoverage.complete_for?(idx[:where], idx[:columns].first(1)) }
+                               .map { |idx| idx[:columns].first }.to_set
+      lookups.each do |idx|
         idx[:columns].grep(/_type\z/).each do |type_column|
           id_column = type_column.sub(/_type\z/, "_id")
+          next unless IndexCoverage.complete_for?(idx[:where], [ id_column, type_column ])
+
           indexed_columns << id_column if idx[:columns].first(2).sort == [ id_column, type_column ].sort
         end
       end
@@ -341,9 +355,9 @@ module RailsDbInspector
 
     # Strategy 2: Composite indexes for join tables (has_many :through)
     def suggest_join_table_composite_indexes(table, columns, indexes, associations)
-      # A join table typically has two or more _id columns
+      # With three or more ids there is no telling which pair has to be unique
       id_columns = columns.select { |c| c[:name].end_with?("_id") }.map { |c| c[:name] }
-      return [] unless id_columns.length >= 2
+      return [] unless id_columns.length == 2
 
       # Check if this table is used as a :through join table by any association
       is_join_table = associations.any? { |a| a[:through].to_s == table } ||
@@ -534,8 +548,12 @@ module RailsDbInspector
 
     # Strategy 4: STI (Single Table Inheritance) — index on `type` column
     def suggest_sti_index(table, columns, indexes)
-      type_col = columns.find { |c| c[:name] == "type" }
+      type_col = columns.find { |c| c[:name] == "type" && c[:type].to_s.match?(/char|text/i) }
       return [] unless type_col
+
+      # Plenty of tables have a type column that has nothing to do with inheritance
+      model = find_model_for_table(table)
+      return [] if model && model.subclasses.empty?
 
       indexed = indexes.any? { |idx| idx[:columns].include?("type") }
       return [] if indexed
@@ -565,7 +583,7 @@ module RailsDbInspector
         cols = (scope + attrs).uniq.map { |name| model.reflect_on_association(name)&.foreign_key&.to_s || name }
 
         # A conditional validation does not promise uniqueness for the whole table
-        next if %i[conditions if unless on].any? { |option| validator.options.key?(option) }
+        next if AuditContext.conditional?(validator.options)
 
         # Needs an index on lower(column), see Checks::CaseInsensitiveUniqueness
         next if validator.options[:case_sensitive] == false && !mysql?
@@ -573,7 +591,8 @@ module RailsDbInspector
         # A unique index guarantees these values are unique only when it covers
         # no other columns. (a, b, c) unique still allows duplicate (a, b).
         has_unique_index = indexes.any? do |idx|
-          idx[:unique] && idx[:where].nil? && (idx[:columns].map { |column| base_column(column) } - cols).empty?
+          idx[:unique] && IndexCoverage.complete_for?(idx[:where], cols) &&
+            (idx[:columns].map { |column| base_column(column) } - cols).empty?
         end
         next if has_unique_index
 
@@ -671,7 +690,7 @@ module RailsDbInspector
       return [] if bool_columns.empty?
 
       row_count = safe_row_count(table)
-      return [] unless row_count && row_count > 100
+      return [] unless row_count && row_count >= 1_000
 
       suggestions = []
 
@@ -691,6 +710,9 @@ module RailsDbInspector
         minority_value = true_count <= false_count ? true : false
         minority_count = [ true_count, false_count ].min
         minority_pct = (minority_count.to_f / total * 100).round(1)
+
+        # An index that would hold nothing tells us nothing yet
+        next if minority_count.zero?
 
         # Only suggest if data is skewed (minority < 30%)
         next unless minority_pct < 30
@@ -724,9 +746,11 @@ module RailsDbInspector
         indexes.each do |other|
           next if other[:name] == idx[:name]
           # Partial indexes and different index types serve different queries
-          next unless other[:where] == idx[:where] && other[:using] == idx[:using]
+          next unless other[:where] == idx[:where] && other[:using]&.to_s == idx[:using]&.to_s
 
           other_cols = other[:columns].map(&:to_s)
+          # So do indexes with another sort order, operator class, or prefix length
+          next unless IndexCoverage.prefix?(signature(idx), signature(other))
           next if other_cols.length < cols.length
           # Of two identical indexes, report one so that the other is kept
           next if other_cols.length == cols.length && !other[:unique] && other[:name] > idx[:name]
@@ -750,6 +774,10 @@ module RailsDbInspector
       end
 
       suggestions
+    end
+
+    def signature(index)
+      index[:signature] || index[:columns].map { |column| [ column.to_s, nil, nil, nil ] }
     end
 
     # Strategy 9: Partial index for soft-delete columns (deleted_at, discarded_at, archived_at)
@@ -881,11 +909,14 @@ module RailsDbInspector
       # Force-load all models so descendants are populated
       eager_load_models!
 
-      ActiveRecord::Base.descendants.detect do |klass|
+      model = ActiveRecord::Base.descendants.detect do |klass|
         klass.table_name == table && !klass.abstract_class?
       rescue StandardError
         false
       end
+
+      # A subclass has rules of its own that do not apply to the whole table
+      model&.base_class
     rescue StandardError
       nil
     end

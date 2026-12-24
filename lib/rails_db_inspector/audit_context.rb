@@ -8,6 +8,21 @@ module RailsDbInspector
 
     BelongsTo = Struct.new(:model, :reflection, :table, :column, :target_table, :target_column, keyword_init: true)
 
+    # A uniqueness validation and the columns it covers. A conditional one does not
+    # promise that the whole table is unique.
+    UniquenessRule = Struct.new(
+      :model, :table, :column, :columns, :conditional, :case_sensitive, :allow_nil, :allow_blank, keyword_init: true
+    )
+
+    # Skipping the validation while the value stays the same does not weaken it.
+    UNCHANGED = /\Awill_save_change_to_\w+\?\z|_changed\?\z/
+
+    def self.conditional?(options)
+      return true if %i[conditions unless on].any? { |option| options.key?(option) }
+
+      Array(options[:if]).any? { |condition| !condition.is_a?(Symbol) || !condition.match?(UNCHANGED) }
+    end
+
     attr_reader :connection, :queries
 
     def initialize(connection, models: ModelLoader.concrete_models, queries: [])
@@ -56,13 +71,22 @@ module RailsDbInspector
       column(table, primary_keys(table).first) if primary_keys(table).one?
     end
 
+    # True when finding rows by this column does not mean reading the whole table.
+    def lookup_index?(table, column)
+      primary_keys(table).first == column || indexes(table).any? do |index|
+        index.columns.is_a?(Array) && index.columns.first == column && IndexCoverage.lookup?(index.using) &&
+          IndexCoverage.complete_for?(index.where, [ column ])
+      end
+    end
+
     # True when nothing but these columns decides uniqueness, for every row.
     def unique?(table, columns)
       names = columns.map(&:to_s)
       return true if primary_keys(table).any? && (primary_keys(table) - names).empty?
 
       indexes(table).any? do |index|
-        index.unique && index.where.nil? && index.columns.is_a?(Array) && (index.columns - names).empty?
+        index.unique && index.columns.is_a?(Array) && (index.columns - names).empty? &&
+          IndexCoverage.complete_for?(index.where, index.columns)
       end
     end
 
@@ -77,12 +101,50 @@ module RailsDbInspector
       @base_models ||= models.select { |model| model.base_class? && tables.include?(model.table_name) }
     end
 
+    # Subclasses inherit associations. Only the class that declares one is worth reporting.
+    def declares?(model, reflection)
+      reflection.active_record == model || (reflection.active_record.abstract_class? && model.base_class?)
+    end
+
     # Regular belongs_to associations whose two tables both live here.
     def belongs_to_associations
-      @belongs_to_associations ||= models.flat_map { |model| belongs_to_for(model) }.uniq { |a| [ a.table, a.column ] }
+      @belongs_to_associations ||=
+        models.flat_map { |model| belongs_to_for(model) }.group_by { |association| [ association.table, association.column ] }
+              .reject { |key, same| polymorphic_keys.include?(key) || same.map(&:target_table).uniq.many? }
+              .map { |_, same| same.first }
+    end
+
+    # belongs_to :source, polymorphic: true, as [ model, reflection ] pairs.
+    def polymorphic_associations
+      @polymorphic_associations ||= base_models.flat_map do |model|
+        model.reflect_on_all_associations(:belongs_to).select(&:polymorphic?).filter_map do |reflection|
+          names = [ reflection.foreign_type, reflection.foreign_key ]
+          [ model, reflection ] if names.all? { |name| name.is_a?(String) && column(model.table_name, name) }
+        end
+      end
+    end
+
+    def uniqueness_rules
+      @uniqueness_rules ||= base_models.flat_map do |model|
+        model.validators.grep(ActiveRecord::Validations::UniquenessValidator).flat_map do |validator|
+          validator.attributes.filter_map { |name| uniqueness_rule(model, name, validator.options) }
+        end
+      end
     end
 
     private
+
+    def uniqueness_rule(model, name, options)
+      # Associations may be named instead of their columns
+      columns = [ *options[:scope], name ].map { |given| (model.reflect_on_association(given)&.foreign_key || given).to_s }
+      return unless columns.all? { |column| column(model.table_name, column) }
+
+      UniquenessRule.new(
+        model: model, table: model.table_name, column: columns.last, columns: columns.uniq,
+        conditional: self.class.conditional?(options), case_sensitive: options[:case_sensitive] != false,
+        allow_nil: options[:allow_nil] || false, allow_blank: options[:allow_blank] || false
+      )
+    end
 
     def ignored?(table)
       table.match?(FRAMEWORK_TABLES) ||
@@ -93,6 +155,15 @@ module RailsDbInspector
       model.name.present? && model.table_name.present? && model.connection_pool.equal?(connection.pool)
     rescue ActiveRecord::ActiveRecordError
       false
+    end
+
+    # A model may add belongs_to :post, foreign_key: :source_id next to a polymorphic
+    # source. The column still holds ids of several tables, so no rule about one fits.
+    def polymorphic_keys
+      @polymorphic_keys ||= models.flat_map do |model|
+        model.reflect_on_all_associations(:belongs_to).select(&:polymorphic?)
+             .map { |reflection| [ model.table_name, reflection.foreign_key.to_s ] }
+      end.to_set
     end
 
     def belongs_to_for(model)

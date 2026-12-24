@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
-require_relative "../../app/helpers/rails_db_inspector/plan_renderer"
+require_relative "../../app/helpers/rails_db_inspector/application_helper/postgres_plan_renderer"
 
 RSpec.describe RailsDbInspector::ApplicationHelper::PostgresPlanRenderer do
   describe "#render_summary" do
