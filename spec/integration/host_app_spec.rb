@@ -172,6 +172,19 @@ RSpec.describe "The engine inside a Rails application" do
     expect(Author.count).to eq 3
   end
 
+  it "styles every page without loading anything from another host" do
+    get "/books"
+    query = "/inspect/queries/#{store.all.first.id}"
+
+    [ "/inspect", query, "#{query}/explain", "/inspect/issues", "/inspect/schema", "/inspect/console" ].each do |path|
+      get path
+
+      expect(last_response).to be_ok, path
+      expect(last_response.body).to include(".bg-gray-50{"), path
+      expect(last_response.body).not_to match(%r{(?:src|href)=["'](?:https?:)?//|@import|url\(["']?(?:https?:)?//}), path
+    end
+  end
+
   it "refreshes table statistics" do
     post "/inspect/schema/analyze_table", table: "authors"
 

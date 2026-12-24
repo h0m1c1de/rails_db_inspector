@@ -2,6 +2,13 @@ require_relative "plan_renderer"
 
 module RailsDbInspector
   module ApplicationHelper
+    STYLESHEET = Engine.root.join("app/assets/stylesheets/rails_db_inspector/application.css")
+
+    # Inlined so the dashboard needs no asset pipeline or network. Built by bin/build_css.
+    def dashboard_css
+      STYLESHEET.read.html_safe
+    end
+
     def render_postgres_plan(plan_data)
       renderer = RailsDbInspector::ApplicationHelper::PostgresPlanRenderer.new(plan_data)
       (renderer.render_summary + renderer.render_tree).html_safe

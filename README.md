@@ -26,7 +26,7 @@ Supports **PostgreSQL**, **MySQL**, and **SQLite**.
 - **Interactive Schema / ERD Visualization** — drag-and-drop entity relationship diagram with pan, zoom, search, column expansion, heat-map by row count, missing index warnings, polymorphic detection, and SVG export
 - **SQL Console** — interactive query editor with syntax-aware snippets, query history, table browser, EXPLAIN support, and read-only safety by default
 - **Dev Widget** — floating button injected into your app's pages in development for quick access to the dashboard
-- **Zero Dependencies** — no JavaScript build step, no external CSS frameworks, everything is self-contained
+- **Zero Dependencies** — no asset pipeline, no build step, and nothing loaded from the internet, so the dashboard works offline
 
 ---
 
@@ -316,6 +316,8 @@ bundle exec rspec
 # Run linter
 bin/rubocop
 ```
+
+After changing Tailwind classes in a view or helper, run `bin/build_css` (needs Node) and commit the stylesheet it writes.
 
 ### Running Tests
 
