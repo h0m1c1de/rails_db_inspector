@@ -552,6 +552,8 @@ RSpec.describe RailsDbInspector::SchemaInspector do
   end
 
   describe "#suggest_sti_index" do
+    before { allow(ActiveRecord::Base).to receive(:descendants).and_return([]) }
+
     it "suggests index on type column when not indexed" do
       columns = [
         { name: "id", type: "integer" },

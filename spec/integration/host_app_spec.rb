@@ -80,6 +80,10 @@ RSpec.describe "The engine inside a Rails application" do
   after(:all) { FileUtils.remove_entry(HostApp::ROOT) }
 
   before do
+    # Models that earlier examples defined stay around until garbage collection
+    allow(RailsDbInspector::ModelLoader).to receive(:concrete_models).and_wrap_original do |concrete_models|
+      concrete_models.call.select { |model| model.name && model.name.safe_constantize.equal?(model) }
+    end
     RailsDbInspector::SqlSubscriber.uninstall!
     app
     RailsDbInspector::SqlSubscriber.install!
