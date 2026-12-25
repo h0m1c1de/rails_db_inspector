@@ -10,7 +10,7 @@ module RailsDbInspector
         return [] unless connection.supports_foreign_keys?
 
         context.belongs_to_associations.filter_map do |association|
-          next if context.foreign_key_on(association.table, association.column)
+          next if context.constrained?(association)
 
           issue(
             severity: :warning, table: association.table, columns: [ association.column ],

@@ -78,7 +78,8 @@ module RailsDbInspector
 
           # Skip if already covered by a foreign key
           already_covered = rels.any? do |r|
-            r[:from_table] == table && r[:from_column] == col.name
+            r[:from_table] == table && Array(r[:from_column]).include?(col.name) &&
+              (r[:from_column] == col.name || r[:to_table] == referenced_table)
           end
           next if already_covered
 
@@ -169,11 +170,18 @@ module RailsDbInspector
     end
 
     def count_rows(table)
+      # A count of the rows this role may see would pass for the size of the table
+      return if row_security_tables.include?(table)
+
       quoted = connection.quote_table_name(table)
       result = connection.select_value("SELECT COUNT(*) FROM #{quoted}")
       result.to_i
     rescue StandardError
       nil
+    end
+
+    def row_security_tables
+      @row_security_tables ||= RowSecurity.filtered_tables(connection)
     end
 
     public
@@ -316,10 +324,10 @@ module RailsDbInspector
       suggestions = []
       suggestions.concat(suggest_polymorphic_composite_indexes(table, indexes, polymorphic_columns))
       suggestions.concat(suggest_join_table_composite_indexes(table, columns, indexes, associations))
-      suggestions.concat(suggest_query_driven_indexes(table, indexes))
+      suggestions.concat(suggest_query_driven_indexes(table, columns, indexes))
       suggestions.concat(suggest_sti_index(table, columns, indexes))
       suggestions.concat(suggest_uniqueness_indexes(table, columns, indexes))
-      suggestions.concat(suggest_covering_indexes(table, indexes))
+      suggestions.concat(suggest_covering_indexes(table, columns, indexes))
       suggestions.concat(suggest_partial_indexes_for_booleans(table, columns, indexes))
       suggestions.concat(detect_redundant_indexes(table, indexes))
       suggestions.concat(suggest_soft_delete_partial_index(table, columns, indexes))
@@ -402,39 +410,24 @@ module RailsDbInspector
     end
 
     # Strategy 3: Query-driven index suggestions from captured queries
-    def suggest_query_driven_indexes(table, indexes)
-      queries = RailsDbInspector::QueryStore.instance.all
-      return [] if queries.empty?
-
-      existing_indexed = indexes.flat_map { |idx| idx[:columns].map(&:to_s) }.to_set
+    def suggest_query_driven_indexes(table, columns, indexes)
       existing_composites = indexes
         .select { |idx| idx[:columns].length >= 2 }
         .map { |idx| idx[:columns].map(&:to_s) }
 
-      column_usage = Hash.new(0)
       composite_candidates = Hash.new(0)
-      column_order = {}
+      query_columns = {}
 
-      queries.each do |query|
-        sql = query.sql.to_s
-        next unless references_table?(sql, table)
-
-        where_columns = extract_where_columns(sql, table)
-        order_columns = extract_order_columns(sql, table)
-
-        # Track individual column usage
-        (where_columns + order_columns).each { |col| column_usage[col] += 1 }
-
+      captured_columns(table, columns).each do |query|
         # A primary key lookup already finds the row directly
-        next if where_columns.include?("id")
+        next if query.filters.include?("id")
 
         # Track composite patterns (WHERE + ORDER BY or multi-column WHERE)
-        combined = (where_columns + order_columns).uniq
-        if combined.length >= 2
-          composite_candidates[combined.sort] += 1
-          # Filter columns must come before sort columns in the index
-          column_order[combined.sort] ||= combined
-        end
+        combined = (query.filters + query.sorts).uniq
+        next if combined.length < 2
+
+        composite_candidates[combined.sort] += 1
+        query_columns[combined.sort] ||= query
       end
 
       suggestions = []
@@ -445,9 +438,11 @@ module RailsDbInspector
         .sort_by { |_cols, count| -count }
         .first(5)
         .each do |key, count|
-          cols = column_order.fetch(key)
+          query = query_columns.fetch(key)
+          # Filter columns must come before sort columns in the index
+          cols = (query.filters + query.sorts).uniq
           next if existing_composites.any? { |ec| (cols - ec).empty? }
-          next if cols.any? { |c| c.include?("*") || c.include?("(") } # skip bad parses
+          next if sorted_by_index?(query, indexes)
 
           suggestions << {
             columns: cols,
@@ -462,77 +457,33 @@ module RailsDbInspector
       suggestions
     end
 
-    # Check if a table name appears in a SQL statement
-    def references_table?(sql, table)
-      sql.match?(/\b#{Regexp.escape(table)}\b/i)
+    # What each captured query filters and sorts by in this table
+    def captured_columns(table, columns)
+      @captured_columns ||= {}
+      @captured_columns[table] ||= begin
+        names = columns.map { |column| column[:name] }
+        QueryStore.instance.all.map { |query| QueryColumns.new(query.sql, table, names) }
+                  .reject { |query| query.filters.empty? && query.sorts.empty? }
+      end
     end
 
-    # Extract column names from WHERE clauses referencing a table
-    def extract_where_columns(sql, table)
-      columns = []
+    # Whether an index finds rows by some of the filters and returns them in the
+    # order asked for. (project_id, created_at) serves WHERE org_id = ? AND
+    # project_id = ? ORDER BY created_at.
+    def sorted_by_index?(query, indexes)
+      return false if query.sorts.empty?
 
-      # Only proceed if there's actually a WHERE clause
-      parts = sql.split(/\bWHERE\b/i, 2)
-      return columns if parts.length < 2
-
-      where_section = parts.last.to_s.gsub(/'(?:[^']|'')*'/, "?")
-      where_section = where_section.split(/\b(?:ORDER|GROUP|HAVING|LIMIT|UNION)\b/i, 2).first.to_s
-
-      # table.column or "table"."column" patterns
-      where_section.scan(/(?<!\w)["`]?#{Regexp.escape(table)}["`]?\.["`]?(\w+)/i) do |match|
-        columns << match[0]
+      indexes.any? do |index|
+        names = index[:columns].map(&:to_s)
+        leading = names.take_while { |name| query.filters.include?(name) }
+        leading.any? && index[:where].blank? && names.drop(leading.length).first(query.sorts.length) == query.sorts
       end
-
-      # Simple column = ? patterns (only if single table query)
-      if sql.scan(/\b(?:FROM|JOIN)\b/i).length <= 1
-        where_section.scan(/\b(\w+)\s*(?:=|!=|<>|>=?|<=?|IN|IS|LIKE|BETWEEN|@@)\s/i) do |match|
-          col = match[0]
-          next if sql_keyword?(col)
-          next if col.match?(/\A\d+\z/) # skip numeric literals
-          columns << col
-        end
-      end
-
-      columns.uniq
     end
 
-    # Extract column names from ORDER BY clauses
-    def extract_order_columns(sql, table)
-      columns = []
-
-      # Only proceed if there's actually an ORDER BY clause
-      parts = sql.split(/\bORDER\s+BY\b/i, 2)
-      return columns if parts.length < 2
-
-      order_section = parts.last.to_s
-      order_section = order_section.split(/\b(?:LIMIT|OFFSET|UNION|HAVING)\b/i, 2).first.to_s
-
-      order_section.scan(/(?<!\w)["`]?#{Regexp.escape(table)}["`]?\.["`]?(\w+)/i) do |match|
-        columns << match[0]
-      end
-
-      if sql.scan(/\b(?:FROM|JOIN)\b/i).length <= 1
-        order_section.scan(/\b(\w+)\b/) do |match|
-          col = match[0]
-          next if sql_keyword?(col)
-          next if col == table
-          columns << col
-        end
-      end
-
-      columns.uniq
-    end
-
-    SQL_KEYWORDS = %w[
-      AND OR NOT NULL TRUE FALSE SELECT FROM WHERE JOIN ON IN IS LIKE BETWEEN
-      AS BY ASC DESC NULLS FIRST LAST GROUP ORDER HAVING LIMIT OFFSET UNION
-      INSERT UPDATE DELETE SET VALUES INTO TABLE CREATE INDEX DISTINCT COUNT
-      SUM AVG MIN MAX CASE WHEN THEN ELSE END EXISTS ALL ANY INNER OUTER
-      LEFT RIGHT CROSS FULL NATURAL USING WITH RECURSIVE
-    ].to_set.freeze
-
-    def sql_keyword?(word)
-      SQL_KEYWORDS.include?(word.upcase)
+    # How many captured queries read the whole table in the order of each column.
+    # An index on the sort column alone does not help a query that also filters.
+    def leading_sorts(table, columns)
+      captured_columns(table, columns).select { |query| query.filters.empty? }.filter_map { |query| query.sorts.first }.tally
     end
 
     # Heuristic: does this table look like a join table?
@@ -631,32 +582,20 @@ module RailsDbInspector
     end
 
     # Strategy 6: Covering indexes (WHERE col + ORDER BY col)
-    def suggest_covering_indexes(table, indexes)
-      queries = RailsDbInspector::QueryStore.instance.all
-      return [] if queries.empty?
-
+    def suggest_covering_indexes(table, columns, indexes)
       existing_composites = indexes
         .select { |idx| idx[:columns].length >= 2 }
         .map { |idx| idx[:columns].map(&:to_s) }
 
       covering_candidates = Hash.new(0)
 
-      queries.each do |query|
-        sql = query.sql.to_s
-        next unless references_table?(sql, table)
-
-        where_cols = extract_where_columns(sql, table)
-        order_cols = extract_order_columns(sql, table)
-
-        next if where_cols.empty? || order_cols.empty?
-        next if where_cols.include?("id")
+      captured_columns(table, columns).each do |query|
+        next if query.filters.empty? || query.sorts.empty? || query.filters.include?("id")
+        next if sorted_by_index?(query, indexes)
 
         # Covering index: WHERE columns first, then ORDER BY columns
-        covering = (where_cols + order_cols).uniq
-        next if covering.length < 2
-        next if covering.any? { |c| c.include?("*") || c.include?("(") }
-
-        covering_candidates[covering] += 1
+        covering = (query.filters + query.sorts).uniq
+        covering_candidates[covering] += 1 if covering.length >= 2
       end
 
       suggestions = []
@@ -809,26 +748,12 @@ module RailsDbInspector
 
     # Strategy 10: Timestamp ordering indexes (created_at / updated_at used in ORDER BY)
     def suggest_timestamp_ordering_indexes(table, columns, indexes)
-      queries = RailsDbInspector::QueryStore.instance.all
-      return [] if queries.empty?
-
       timestamp_cols = columns
         .select { |c| %w[created_at updated_at].include?(c[:name]) }
         .map { |c| c[:name] }
       return [] if timestamp_cols.empty?
 
-      # Count how often each timestamp column appears in ORDER BY for this table
-      order_usage = Hash.new(0)
-
-      queries.each do |query|
-        sql = query.sql.to_s
-        next unless references_table?(sql, table)
-
-        order_cols = extract_order_columns(sql, table)
-        order_cols.each do |col|
-          order_usage[col] += 1 if timestamp_cols.include?(col)
-        end
-      end
+      order_usage = leading_sorts(table, columns).slice(*timestamp_cols)
 
       suggestions = []
 
@@ -853,25 +778,12 @@ module RailsDbInspector
 
     # Strategy 11: Counter cache columns used in ORDER BY
     def suggest_counter_cache_indexes(table, columns, indexes)
-      queries = RailsDbInspector::QueryStore.instance.all
-      return [] if queries.empty?
-
       count_cols = columns
         .select { |c| c[:name].end_with?("_count") }
         .map { |c| c[:name] }
       return [] if count_cols.empty?
 
-      order_usage = Hash.new(0)
-
-      queries.each do |query|
-        sql = query.sql.to_s
-        next unless references_table?(sql, table)
-
-        order_cols = extract_order_columns(sql, table)
-        order_cols.each do |col|
-          order_usage[col] += 1 if count_cols.include?(col)
-        end
-      end
+      order_usage = leading_sorts(table, columns).slice(*count_cols)
 
       suggestions = []
 

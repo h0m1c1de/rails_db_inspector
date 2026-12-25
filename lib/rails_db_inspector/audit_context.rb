@@ -63,6 +63,22 @@ module RailsDbInspector
       foreign_keys(table).find { |foreign_key| Array(foreign_key.column).map(&:to_s) == [ column.to_s ] }
     end
 
+    # The constraint that keeps this column pointing at a row of the target. It may
+    # be composite: (tenant_id, post_id) referencing posts (tenant_id, id).
+    def reference_constraint(table, column, target_table, target_column)
+      foreign_key_on(table, column) || foreign_keys(table).find do |foreign_key|
+        pairs = Array(foreign_key.column).map(&:to_s).zip(Array(foreign_key.primary_key).map(&:to_s))
+        next unless foreign_key.to_table == target_table && pairs.include?([ column.to_s, target_column.to_s ])
+
+        # The database skips the check when any of the other columns is NULL
+        pairs.all? { |name, _| name == column.to_s || column(table, name)&.null == false }
+      end
+    end
+
+    def constrained?(association)
+      reference_constraint(association.table, association.column, association.target_table, association.target_column).present?
+    end
+
     def primary_keys(table)
       @primary_keys[table] ||= Array(connection.primary_keys(table))
     end

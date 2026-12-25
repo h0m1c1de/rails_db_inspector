@@ -17,14 +17,14 @@ module RailsDbInspector
       @checks = checks
       @issues = []
       @failures = []
+      @locations = {}
     end
 
     def run
       SqlSubscriber.silence do
         pools.each_with_index { |pool, index| audit(pool, primary: index.zero?) }
       end
-      @issues = @issues.uniq { |issue| [ issue.database, issue.key ] }
-                       .sort_by { |issue| [ issue.severity_rank, issue.check, issue.table.to_s, issue.key ] }
+      @issues = merge_shared(@issues).sort_by { |issue| [ issue.severity_rank, issue.check, issue.table.to_s, issue.key ] }
       self
     end
 
@@ -58,12 +58,28 @@ module RailsDbInspector
     def audit(pool, primary:)
       name = pool.db_config.name
       pool.with_connection do |connection|
+        @locations[name] = location(pool, connection)
         # Captured queries do not record their database, so check them only once.
         context = AuditContext.new(connection, queries: primary ? @queries : [])
         @checks.each { |check| run_check(check, context, name) }
       end
     rescue ActiveRecord::ActiveRecordError => e
       @failures << Failure.new(check: "connection", database: name, message: e.message)
+    end
+
+    # Two configurations can reach one database, for example as different roles.
+    # What both find is one problem, reported at its worst severity.
+    def merge_shared(issues)
+      issues.group_by { |issue| [ @locations.fetch(issue.database), issue.key ] }
+            .map { |_, same| same.min_by(&:severity_rank) }
+    end
+
+    # Every in memory SQLite database is its own, whatever its name.
+    def location(pool, connection)
+      settings = pool.db_config.configuration_hash
+      return pool.db_config.name if settings[:database].blank? || settings[:database].to_s.include?(":memory:")
+
+      [ *settings.values_at(:host, :port, :socket, :database), connection.try(:schema_search_path) ]
     end
 
     # A broken check must not hide what the others found, and must not go unnoticed.
