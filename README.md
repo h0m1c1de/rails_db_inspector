@@ -18,7 +18,7 @@ Supports **PostgreSQL**, **MySQL**, and **SQLite**.
 - **Real-time SQL Query Capture** — every query your app executes is logged with SQL text, duration, bind parameters, and timestamps
 - **N+1 Query Detection** — automatically identifies repeated query patterns and highlights the worst offenders
 - **Query Grouping** — queries are grouped by controller action using Rails marginal annotations
-- **Issue Detection** — 45 checks across your models, schema, indexes, captured queries, and database health, each with a suggested fix. See [Issues](#issues)
+- **Issue Detection** — 46 checks across your models, schema, indexes, captured queries, and database health, each with a suggested fix. See [Issues](#issues)
 - **CI Audit** — `rails_db_inspector:audit` runs the same checks from the command line and can fail the build
 - **EXPLAIN Plans** — run `EXPLAIN` on any captured query to see the execution plan (PostgreSQL JSON format, MySQL tabular, SQLite QUERY PLAN)
 - **EXPLAIN ANALYZE** — optionally run `EXPLAIN ANALYZE` to get real execution statistics, buffer usage, and timing (opt-in, SELECT only)
@@ -194,13 +194,15 @@ The **Issues** page checks every database your models connect to and lists what 
 | Area | What it finds |
 |------|---------------|
 | **Integrity** | Missing foreign keys, foreign key type mismatches, broken associations, models without a table, required attributes that allow NULL, booleans that allow NULL, presence validations that reject `false`, `has_one` without a unique index, `dependent` options that fail or are missing, foreign keys that set a NOT NULL column to NULL, length validations looser than the column, unsafe counter caches, constraints never validated (PostgreSQL) |
-| **Data** | Orphaned records, polymorphic records whose parent is gone or whose type is not a model, STI types and enum values the code no longer defines, rows that already break a uniqueness validation, counter caches that have drifted |
+| **Data** | Orphaned records, polymorphic records whose parent is gone or whose type is not a model, STI types and enum values the code no longer defines, rows that already break a uniqueness validation, counter caches that have drifted, tables whose rows row level security can hide from the audit (PostgreSQL) |
 | **Schema** | Missing primary keys, integer primary keys and how full they are (PostgreSQL, MySQL), money stored as floating point, missing timestamps, `json` instead of `jsonb` (PostgreSQL) |
 | **Indexes** | References without a usable index, uniqueness validations without a unique index, unique indexes that let duplicates through when a column is NULL, case insensitive uniqueness without a `lower()` index, polymorphic, STI, join table, and query driven suggestions, redundant, duplicate, and overlapping indexes, invalid and unused indexes (PostgreSQL) |
 | **Queries** | N+1 queries with their source line, slow queries, very large results, leading wildcard searches, deep `OFFSET` pagination, random ordering, `UPDATE` and `DELETE` without `WHERE`, repeated single row writes, functions that defeat an index |
 | **Health** | Sequences running out, dead rows, tables usually read in full (PostgreSQL), MyISAM tables and 3 byte `utf8` (MySQL), foreign key enforcement and journal mode (SQLite) |
 
 Query checks read the queries captured so far, so use your app first. The data checks read at most 10,000 rows per table or association, and list their findings under Integrity. The schema page and the index checks count rows, which can be slow on very large tables.
+
+On PostgreSQL, row level security hides rows from the data checks when the audit connects as a role that the policies apply to. The audit says so when that happens, and the schema page leaves out the row counts of those tables. To check those rows, connect as a role with `BYPASSRLS`.
 
 #### Command line and CI
 

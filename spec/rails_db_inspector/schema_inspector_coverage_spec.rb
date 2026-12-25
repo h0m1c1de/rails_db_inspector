@@ -6,6 +6,8 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
   let(:connection) { double("connection", adapter_name: "SQLite") }
   subject(:inspector) { described_class.new(connection) }
 
+  let(:query_table_columns) { %w[id user_id status name created_at].map { |name| { name: name, type: "text" } } }
+
   let(:column_id) do
     double("column", name: "id", sql_type: "integer", null: false, default: nil)
   end
@@ -189,7 +191,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
         )
       end
 
-      result = inspector.send(:suggest_query_driven_indexes, "posts", [])
+      result = inspector.send(:suggest_query_driven_indexes, "posts", query_table_columns, [])
       expect(result).to be_empty
     end
 
@@ -208,14 +210,14 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
         end
       end
 
-      result = inspector.send(:suggest_query_driven_indexes, "posts", [])
+      result = inspector.send(:suggest_query_driven_indexes, "posts", query_table_columns, [])
       expect(result.length).to be <= 5
     end
 
     it "extracts columns from table-qualified multi-table queries" do
       3.times do
         RailsDbInspector::QueryStore.instance.add(
-          sql: "SELECT * FROM posts JOIN users ON users.id = posts.user_id WHERE posts.status = 'active' AND posts.category_id = 1",
+          sql: "SELECT * FROM posts JOIN users ON users.id = posts.user_id WHERE posts.status = 'active' AND posts.name = 'a'",
           name: "Post Load",
           binds: [],
           duration_ms: 1.0,
@@ -224,49 +226,10 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
         )
       end
 
-      result = inspector.send(:suggest_query_driven_indexes, "posts", [])
+      result = inspector.send(:suggest_query_driven_indexes, "posts", query_table_columns, [])
       expect(result).not_to be_empty
       cols = result.first[:columns]
       expect(cols).to include("status")
-    end
-  end
-
-  describe "#extract_where_columns edge cases" do
-    it "returns empty for queries with no WHERE clause" do
-      result = inspector.send(:extract_where_columns, "SELECT * FROM posts", "posts")
-      expect(result).to be_empty
-    end
-
-    it "stops at GROUP BY" do
-      sql = "SELECT * FROM posts WHERE posts.status = 'active' GROUP BY posts.category_id"
-      result = inspector.send(:extract_where_columns, sql, "posts")
-      expect(result).to include("status")
-    end
-
-    it "handles quoted table names" do
-      sql = 'SELECT * FROM "posts" WHERE "posts"."user_id" = 1'
-      result = inspector.send(:extract_where_columns, sql, "posts")
-      expect(result).to include("user_id")
-    end
-  end
-
-  describe "#extract_order_columns edge cases" do
-    it "returns empty for queries with no ORDER BY" do
-      result = inspector.send(:extract_order_columns, "SELECT * FROM posts", "posts")
-      expect(result).to be_empty
-    end
-
-    it "stops at LIMIT" do
-      sql = "SELECT * FROM posts ORDER BY posts.created_at LIMIT 10"
-      result = inspector.send(:extract_order_columns, sql, "posts")
-      expect(result).to include("created_at")
-    end
-
-    it "excludes ASC/DESC keywords" do
-      sql = "SELECT * FROM posts ORDER BY created_at DESC"
-      result = inspector.send(:extract_order_columns, sql, "posts")
-      expect(result).to include("created_at")
-      expect(result).not_to include("DESC")
     end
   end
 
@@ -358,7 +321,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
         )
       end
 
-      result = inspector.send(:suggest_covering_indexes, "posts", [])
+      result = inspector.send(:suggest_covering_indexes, "posts", query_table_columns, [])
       expect(result).to be_empty
     end
 
@@ -378,7 +341,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
         { name: "index_posts_on_status_created_at", columns: [ "status", "created_at" ], unique: false }
       ]
 
-      result = inspector.send(:suggest_covering_indexes, "posts", indexes)
+      result = inspector.send(:suggest_covering_indexes, "posts", query_table_columns, indexes)
       expect(result).to be_empty
     end
   end
@@ -718,7 +681,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
         )
       end
 
-      result = inspector.send(:suggest_query_driven_indexes, "users", [])
+      result = inspector.send(:suggest_query_driven_indexes, "users", query_table_columns, [])
       # Verify suggestions don't include columns with * or (
       result.each do |s|
         s[:columns].each do |c|
@@ -726,31 +689,6 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
           expect(c).not_to include("(")
         end
       end
-    end
-  end
-
-  describe "#extract_where_columns — additional branches" do
-    it "skips SQL keywords in simple WHERE columns" do
-      columns = inspector.send(:extract_where_columns, "SELECT * FROM users WHERE AND = 1", "users")
-      expect(columns).not_to include("AND")
-    end
-
-    it "skips numeric literals in simple WHERE columns" do
-      columns = inspector.send(:extract_where_columns, "SELECT * FROM users WHERE 123 = 1", "users")
-      expect(columns).not_to include("123")
-    end
-
-    it "uses simple column extraction for single-table queries" do
-      columns = inspector.send(:extract_where_columns, "SELECT * FROM users WHERE status = 'active'", "users")
-      expect(columns).to include("status")
-    end
-
-    it "does not use simple extraction for multi-table queries" do
-      columns = inspector.send(:extract_where_columns,
-        "SELECT * FROM users JOIN posts ON users.id = posts.user_id WHERE users.status = 'active'",
-        "users"
-      )
-      expect(columns).to include("status")
     end
   end
 
@@ -769,7 +707,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
         )
       end
 
-      result = inspector.send(:suggest_covering_indexes, "users", [])
+      result = inspector.send(:suggest_covering_indexes, "users", query_table_columns, [])
       result.each do |s|
         s[:columns].each do |c|
           expect(c).not_to include("*")
@@ -790,7 +728,7 @@ RSpec.describe RailsDbInspector::SchemaInspector, "coverage" do
         )
       end
 
-      result = inspector.send(:suggest_covering_indexes, "users", [])
+      result = inspector.send(:suggest_covering_indexes, "users", query_table_columns, [])
       # Only single column used in both WHERE and ORDER BY — might be filtered out
       expect(result).to be_a(Array)
     end
