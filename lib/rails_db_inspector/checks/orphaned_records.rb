@@ -10,7 +10,7 @@ module RailsDbInspector
 
       def call
         context.belongs_to_associations.flat_map do |association|
-          next [] if context.foreign_key_on(association.table, association.column)
+          next [] if context.constrained?(association)
           next [] unless comparable?(association)
 
           [ orphan_issue(association), zero_issue(association) ].compact

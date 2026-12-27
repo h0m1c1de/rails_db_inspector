@@ -31,7 +31,7 @@ module RailsDbInspector
         return nullify_issue(model, reflection, table, column) if dependent == :nullify && !column.null
         return if dependent
 
-        foreign_key = context.foreign_key_on(table, column.name)
+        foreign_key = context.reference_constraint(table, column.name, model.table_name, reflection.active_record_primary_key)
         return if foreign_key && DATABASE_ACTIONS.include?(foreign_key.on_delete)
 
         missing_issue(model, reflection, table, column, foreign_key)

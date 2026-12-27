@@ -371,7 +371,7 @@
     var maxShow = 12;
     cols.slice(0, maxShow).forEach(function(col) {
       var isPK = col.name === info.primary_key;
-      var isFK = (info.foreign_keys || []).some(function(fk) { return fk.column === col.name; });
+      var isFK = (info.foreign_keys || []).some(function(fk) { return [].concat(fk.column).includes(col.name); });
       var icon = '';
       if (isPK) icon = '<span class="col-icon">\uD83D\uDD11</span>';
       else if (isFK) icon = '<span class="col-icon">\uD83D\uDD17</span>';
@@ -796,7 +796,7 @@
     html += '<div class="detail-section"><h4>Columns (' + (info.columns || []).length + ')</h4>';
     (info.columns || []).forEach(function(col) {
       var isPK = col.name === info.primary_key;
-      var isFK = (info.foreign_keys || []).some(function(fk) { return fk.column === col.name; });
+      var isFK = (info.foreign_keys || []).some(function(fk) { return [].concat(fk.column).includes(col.name); });
       var isMissing = missingIdx.indexOf(col.name) !== -1;
       var icon = isPK ? '\uD83D\uDD11 ' : (isFK ? '\uD83D\uDD17 ' : '');
       var nullable = col.nullable ? '<span style="color:#d97706;margin-left:4px;font-size:10px;">NULL</span>' : '';

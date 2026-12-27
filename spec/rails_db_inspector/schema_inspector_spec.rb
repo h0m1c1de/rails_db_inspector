@@ -6,6 +6,8 @@ RSpec.describe RailsDbInspector::SchemaInspector do
   let(:connection) { double("connection", adapter_name: "SQLite") }
   subject(:inspector) { described_class.new(connection) }
 
+  let(:query_table_columns) { %w[id user_id status name created_at].map { |name| { name: name, type: "text" } } }
+
   let(:column_id) do
     double("column", name: "id", sql_type: "integer", null: false, default: nil)
   end
@@ -222,6 +224,20 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       expect(post_rels.first[:type]).to eq :foreign_key
     end
 
+    it "counts a composite foreign key, but only for the table it references" do
+      composite = double("foreign_key", column: %w[tenant_id user_id], to_table: "users", primary_key: %w[tenant_id id], name: "fk")
+      tenant_id = double("column", name: "tenant_id", sql_type: "bigint", null: false, default: nil)
+      allow(connection).to receive(:tables).and_return(%w[users posts tenants])
+      allow(connection).to receive(:foreign_keys).with("tenants").and_return([])
+      allow(connection).to receive(:foreign_keys).with("posts").and_return([ composite ])
+      allow(connection).to receive(:columns).with("tenants").and_return([ column_id ])
+      allow(connection).to receive(:columns).with("posts").and_return([ column_id, tenant_id, column_user_id ])
+
+      expect(inspector.relationships.map { |rel| rel.values_at(:from_column, :to_table, :type) }).to contain_exactly(
+        [ %w[tenant_id user_id], "users", :foreign_key ], [ "tenant_id", "tenants", :convention ]
+      )
+    end
+
     it "skips convention relationships when referenced table doesn't exist" do
       allow(connection).to receive(:tables).and_return([ "posts" ])
       allow(connection).to receive(:foreign_keys).with("posts").and_return([])
@@ -420,7 +436,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
     end
 
     it "returns empty when no queries captured" do
-      result = inspector.send(:suggest_query_driven_indexes, "posts", [])
+      result = inspector.send(:suggest_query_driven_indexes, "posts", query_table_columns, [])
       expect(result).to be_empty
     end
 
@@ -438,7 +454,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       end
 
       indexes = []
-      result = inspector.send(:suggest_query_driven_indexes, "posts", indexes)
+      result = inspector.send(:suggest_query_driven_indexes, "posts", query_table_columns, indexes)
 
       expect(result).not_to be_empty
       expect(result.first[:reason]).to eq :query_pattern
@@ -460,7 +476,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       indexes = [
         { name: "idx_posts_user_status", columns: [ "user_id", "status" ], unique: false }
       ]
-      result = inspector.send(:suggest_query_driven_indexes, "posts", indexes)
+      result = inspector.send(:suggest_query_driven_indexes, "posts", query_table_columns, indexes)
       expect(result).to be_empty
     end
 
@@ -474,48 +490,8 @@ RSpec.describe RailsDbInspector::SchemaInspector do
         timestamp: Time.now
       )
 
-      result = inspector.send(:suggest_query_driven_indexes, "posts", [])
+      result = inspector.send(:suggest_query_driven_indexes, "posts", query_table_columns, [])
       expect(result).to be_empty
-    end
-  end
-
-  describe "#references_table?" do
-    it "returns true when table is referenced" do
-      expect(inspector.send(:references_table?, "SELECT * FROM posts WHERE id = 1", "posts")).to be true
-    end
-
-    it "returns false when table is not referenced" do
-      expect(inspector.send(:references_table?, "SELECT * FROM users WHERE id = 1", "posts")).to be false
-    end
-  end
-
-  describe "#extract_where_columns" do
-    it "extracts columns from table-qualified WHERE clause" do
-      sql = "SELECT * FROM posts WHERE posts.user_id = 1 AND posts.status = 'active'"
-      result = inspector.send(:extract_where_columns, sql, "posts")
-      expect(result).to include("user_id")
-      expect(result).to include("status")
-    end
-
-    it "extracts columns from simple WHERE clause in single-table queries" do
-      sql = "SELECT * FROM posts WHERE user_id = 1 AND status = 'active'"
-      result = inspector.send(:extract_where_columns, sql, "posts")
-      expect(result).to include("user_id")
-      expect(result).to include("status")
-    end
-  end
-
-  describe "#extract_order_columns" do
-    it "extracts columns from table-qualified ORDER BY" do
-      sql = "SELECT * FROM posts ORDER BY posts.created_at DESC"
-      result = inspector.send(:extract_order_columns, sql, "posts")
-      expect(result).to include("created_at")
-    end
-
-    it "extracts columns from simple ORDER BY in single-table queries" do
-      sql = "SELECT * FROM posts ORDER BY created_at DESC"
-      result = inspector.send(:extract_order_columns, sql, "posts")
-      expect(result).to include("created_at")
     end
   end
 
@@ -700,13 +676,13 @@ RSpec.describe RailsDbInspector::SchemaInspector do
         )
       end
 
-      result = inspector.send(:suggest_covering_indexes, "posts", [])
+      result = inspector.send(:suggest_covering_indexes, "posts", query_table_columns, [])
       expect(result).not_to be_empty
       expect(result.first[:reason]).to eq :covering
     end
 
     it "returns empty when no queries exist" do
-      result = inspector.send(:suggest_covering_indexes, "posts", [])
+      result = inspector.send(:suggest_covering_indexes, "posts", query_table_columns, [])
       expect(result).to be_empty
     end
   end
@@ -1054,6 +1030,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
       end
 
       it "returns size info per table" do
+        allow(RailsDbInspector::RowSecurity).to receive(:filtered_tables).and_return([ "posts" ])
         allow(connection).to receive(:select_value).with("SELECT pg_total_relation_size('\"users\"')").and_return(65536)
         allow(connection).to receive(:select_value).with("SELECT pg_relation_size('\"users\"')").and_return(49152)
         allow(connection).to receive(:select_value).with("SELECT pg_total_relation_size('\"posts\"')").and_return(131072)
@@ -1063,6 +1040,7 @@ RSpec.describe RailsDbInspector::SchemaInspector do
         sizes = inspector.table_sizes
         expect(sizes).to include("users", "posts")
         expect(sizes).not_to include("schema_migrations", "ar_internal_metadata")
+        expect(sizes.transform_values { |size| size[:row_count] }).to eq("users" => 100, "posts" => nil)
         expect(sizes["users"][:total_size]).to eq(65536)
         expect(sizes["users"][:data_size]).to eq(49152)
         expect(sizes["users"][:index_size]).to eq(16384)

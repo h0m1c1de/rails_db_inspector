@@ -55,6 +55,21 @@ module RailsDbInspector
         expect(audit.issues).to be_empty
       end
 
+      it "reports a problem once when two configurations reach the same database" do
+        path = File.join(Dir.mktmpdir("rdi"), "shared.sqlite3")
+        reader = stub_const("ReaderRecord", Class.new(ActiveRecord::Base) { self.abstract_class = true })
+        reader.establish_connection(adapter: "sqlite3", database: path)
+        ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: path)
+        ActiveRecord::Base.connection.create_table(:users) { |t| t.boolean :admin }
+        account = stub_const("ReaderAccount", Class.new(reader) { self.table_name = "users" })
+        allow(ModelLoader).to receive(:concrete_models).and_return([ account ])
+
+        expect(audit.issues.map(&:key)).to eq [ "nullable_boolean:users.admin" ]
+      ensure
+        reader.remove_connection
+        FileUtils.remove_entry(File.dirname(path))
+      end
+
       it "filters by severity and rejects unknown ones" do
         expect(audit.at_least(:critical)).to be_empty
         expect(audit.at_least("warning").size).to eq 1

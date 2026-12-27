@@ -140,6 +140,38 @@ module RailsDbInspector
         QueryStore.instance.clear!
       end
 
+      context "with captured queries" do
+        before { create_table(:posts) { |t| t.integer :tenant; t.integer :author; t.string :status, limit: 50; t.datetime :created_at } }
+        after { QueryStore.instance.clear! }
+
+        def capture(sql)
+          2.times { QueryStore.instance.add(sql: sql, name: "x", binds: [], duration_ms: 1, connection_id: 1, timestamp: Time.now) }
+        end
+
+        it "never names a column that the table does not have" do
+          tags = "/*action='show',application='Blog',controller='posts'*/"
+          capture("SELECT * FROM posts WHERE posts.author = 1 ORDER BY CASE WHEN posts.status = 'open' THEN 1 ELSE 2 END, posts.created_at #{tags}")
+          capture("SELECT * FROM comments WHERE comments.post_id = 1 ORDER BY comments.created_at #{tags}")
+          capture("SELECT * FROM users WHERE users.id = 1 AND users.name = 'a' #{tags}")
+
+          expect(issues).to be_empty
+        end
+
+        it "accepts an index that filters by some conditions and already sorts the rest" do
+          capture("SELECT * FROM posts WHERE tenant = 1 AND author = 2 ORDER BY created_at DESC LIMIT 10")
+          expect(issues.map(&:columns)).to eq [ %w[tenant author created_at] ]
+
+          connection.add_index :posts, %i[author created_at]
+          expect(issues).to be_empty
+        end
+
+        it "wants an index on the sort column alone only when nothing is filtered" do
+          capture("SELECT * FROM posts ORDER BY created_at DESC LIMIT 10")
+
+          expect(keys).to eq [ "index_suggestion:posts.created_at:timestamp_order" ]
+        end
+      end
+
       it "is not satisfied by a unique index with extra columns" do
         create_table(:users) { |t| t.string :email, limit: 100; t.string :region, limit: 100; t.index %i[email region], unique: true }
         model("User") { validates :email, uniqueness: true }

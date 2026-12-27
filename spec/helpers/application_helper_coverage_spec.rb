@@ -212,14 +212,12 @@ RSpec.describe RailsDbInspector::ApplicationHelper, "coverage" do
   end
 
   describe "#detect_n_plus_one — additional branch coverage" do
-    it "returns 'unknown' table when SQL has no FROM clause" do
+    it "leaves out statements that read no table" do
       queries = 4.times.map do
         build_query(sql: "SELECT 1")
       end
 
-      result = helper.detect_n_plus_one(queries)
-      expect(result).not_to be_empty
-      expect(result.first[:table]).to eq("unknown")
+      expect(helper.detect_n_plus_one(queries)).to be_empty
     end
 
     it "skips groups where normalized SQL is empty after strip" do

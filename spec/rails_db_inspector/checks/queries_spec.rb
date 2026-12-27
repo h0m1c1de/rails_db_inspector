@@ -31,6 +31,12 @@ module RailsDbInspector
         expect(issues).to contain_exactly(have_attributes(title: start_with("30 identical"), severity: :critical))
       end
 
+      it "ignores statements that load no records" do
+        4.times { queries << query("SELECT set_config($1, $2, false)") }
+
+        expect(issues).to be_empty
+      end
+
       it "leaves writes to the repeated write check" do
         10.times { |id| queries << query("INSERT INTO posts (user_id) VALUES (#{id})") }
 

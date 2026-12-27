@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+This round came from running the gem against a multi-tenant application with row level security.
+
+### Added
+
+- A check that says when row level security can hide rows from the audit (PostgreSQL), for a total of 46
+
+### Fixed
+
+- Index suggestions from captured queries named columns that do not exist, taken from query log tags, other tables, and `CASE` expressions
+- An index on `created_at`, `updated_at`, or a counter was suggested for queries that filter first, and a composite index when an existing one already served the filter and the order
+- Composite foreign keys, such as `(tenant_id, post_id)`, were ignored. Their columns were reported as missing a foreign key, and their associations as leaving orphans
+- `ON DELETE SET NULL (column)` on PostgreSQL 15 and later was reported as setting every column of the key to NULL
+- Issues were listed twice when two database configurations reach the same database
+- Repeated statements that read no table, such as `SELECT set_config(...)`, were reported as N+1 queries
+- The schema page showed 0 rows for tables that row level security hides. It now shows no count
+
 ## [0.8.0] - 2026-12-24
 
 This round came from running the gem against Mastodon, Chatwoot, Redmine, and Lobsters.

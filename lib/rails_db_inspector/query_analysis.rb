@@ -5,6 +5,7 @@ module RailsDbInspector
   module QueryAnalysis
     REPEAT_THRESHOLD = 3
     IDENTIFIER_QUOTE = /["`]?/
+    NO_TABLE = "unknown"
 
     module_function
 
@@ -20,15 +21,16 @@ module RailsDbInspector
     end
 
     def table_name(sql)
-      sql.to_s[/\b(?:FROM|INTO|UPDATE)\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?/i, 1] || "unknown"
+      sql.to_s[/\b(?:FROM|INTO|UPDATE)\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?/i, 1] || NO_TABLE
     end
 
     # Finds statements repeated within a single request or job. Queries captured
     # outside of one (a console, a script) are treated as one shared scope.
+    # Statements that read no table, such as SELECT set_config(...), load no records.
     # A pattern seen in several requests is reported once, for the worst request.
     def repeated(queries, matching: /\A(?:SELECT|WITH)\b/i, threshold: REPEAT_THRESHOLD)
       groups = queries.group_by { |query| [ query.request_id, normalize(query.sql) ] }
-                      .select { |(_, sql), entries| entries.length >= threshold && sql.match?(matching) }
+                      .select { |(_, sql), entries| entries.length >= threshold && sql.match?(matching) && table_name(sql) != NO_TABLE }
 
       groups.group_by { |(_, sql), _| sql }.map do |sql, occurrences|
         worst = occurrences.map(&:last).max_by(&:length)

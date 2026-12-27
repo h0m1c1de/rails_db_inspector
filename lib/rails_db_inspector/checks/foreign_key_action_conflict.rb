@@ -8,7 +8,7 @@ module RailsDbInspector
       def call
         tables.flat_map do |table|
           context.foreign_keys(table).select { |foreign_key| foreign_key.on_delete == :nullify }.flat_map do |foreign_key|
-            Array(foreign_key.column).map(&:to_s).filter_map do |name|
+            nullified_columns(table, foreign_key).filter_map do |name|
               conflict_issue(table, foreign_key, name) if context.column(table, name)&.null == false
             end
           end
@@ -16,6 +16,20 @@ module RailsDbInspector
       end
 
       private
+
+      # PostgreSQL 15 can limit the action to some columns: ON DELETE SET NULL (post_id)
+      def nullified_columns(table, foreign_key)
+        columns = Array(foreign_key.column).map(&:to_s)
+        return columns unless columns.many? && family == :postgres && connection.database_version >= 15_00_00
+
+        connection.select_values(<<~SQL, "RailsDbInspector").presence || columns
+          SELECT a.attname
+          FROM pg_constraint c
+          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.confdelsetcols)
+          WHERE c.contype = 'f' AND c.conname = #{connection.quote(foreign_key.name)}
+            AND c.conrelid = #{connection.quote(quote_table(table))}::regclass
+        SQL
+      end
 
       def conflict_issue(table, foreign_key, name)
         issue(

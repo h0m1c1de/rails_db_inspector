@@ -431,4 +431,88 @@ module RailsDbInspector
       end
     end
   end
+
+  RSpec.describe AuditContext, "composite foreign keys" do
+    on_databases do
+      # Tenant tables often reference (tenant_id, id), so that a row cannot point into another tenant
+      def create_posts(tenant_null: false, **options)
+        create_table(:users) { |t| t.bigint :tenant_id, null: false; t.index %i[tenant_id id], unique: true }
+        create_table(:posts) do |t|
+          t.bigint :tenant_id, null: tenant_null
+          t.bigint :user_id
+          t.foreign_key :users, column: %i[tenant_id user_id], primary_key: %i[tenant_id id], **options
+        end
+        model("User") { has_many :posts }
+        model("Post") { belongs_to :user }
+      end
+
+      it "counts as the constraint of the association" do
+        create_posts(on_delete: :cascade)
+
+        expect(issues(Checks::MissingForeignKey) + issues(Checks::OrphanedRecords) + issues(Checks::DependentOption)).to be_empty
+      end
+
+      it "makes destroy raise when it has no action" do
+        create_posts
+
+        expect(issues(Checks::DependentOption)).to contain_exactly(have_attributes(detail: include("raises a foreign key error")))
+      end
+
+      it "does not count when a NULL in another column switches it off" do
+        create_posts(tenant_null: true)
+
+        expect(keys(Checks::MissingForeignKey)).to eq [ "missing_foreign_key:posts.user_id" ]
+      end
+
+      it "does not constrain the column it shares with other references" do
+        create_table(:tenants)
+        create_posts
+        model("Tenant")
+        Post.belongs_to :tenant
+
+        expect(keys(Checks::MissingForeignKey)).to eq [ "missing_foreign_key:posts.tenant_id" ]
+      end
+    end
+
+    on_databases(:postgres) do
+      it "knows which columns ON DELETE SET NULL clears" do
+        skip "needs PostgreSQL 15" if connection.database_version < 15_00_00
+
+        create_table(:users) { |t| t.bigint :tenant_id, null: false; t.index %i[tenant_id id], unique: true }
+        create_table(:posts) { |t| t.bigint :tenant_id, null: false; t.bigint :user_id }
+        add = "ALTER TABLE posts ADD CONSTRAINT fk FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) ON DELETE SET NULL"
+
+        connection.execute("#{add} (user_id)")
+        expect(issues(Checks::ForeignKeyActionConflict)).to be_empty
+
+        connection.execute("ALTER TABLE posts DROP CONSTRAINT fk")
+        connection.execute(add)
+        expect(keys(Checks::ForeignKeyActionConflict)).to eq [ "foreign_key_action_conflict:posts.tenant_id" ]
+      end
+    end
+  end
+
+  RSpec.describe Checks::HiddenRows do
+    on_databases(:postgres) do
+      it "warns a role that row level security applies to, and nobody else" do
+        create_table(:users)
+        create_table(:posts)
+        connection.execute("INSERT INTO posts DEFAULT VALUES")
+        connection.execute("ALTER TABLE posts ENABLE ROW LEVEL SECURITY")
+        expect(issues).to be_empty
+
+        connection.transaction do
+          connection.execute("CREATE ROLE rdi_reader")
+          connection.execute("GRANT SELECT ON users, posts TO rdi_reader")
+          connection.execute("SET LOCAL ROLE rdi_reader")
+
+          expect(issues).to contain_exactly(have_attributes(
+            key: "hidden_rows:row_level_security", severity: :info, title: /in 1 table from/, detail: include("rdi_reader", "posts")
+          ))
+          expect(SchemaInspector.new(connection).introspect.transform_values { |table| table[:row_count] }).to eq("posts" => nil, "users" => 0)
+          raise ActiveRecord::Rollback
+        end
+      end
+    end
+  end
 end
